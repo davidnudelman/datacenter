@@ -1,0 +1,44 @@
+# Datacenter Manager – Kurz-Handbuch (.de)
+
+Stand: 2026-10-23
+
+## 1) Worum geht es?
+Datacenter Manager ist eine Aufbau- und Betriebs-Simulation für Rechenzentren.
+Du baust Infrastruktur, vermietest IT-Flächen über Verträge und hältst den Betrieb stabil.
+
+Kernziele:
+- Versorgung sicherstellen (Strom, Kühlung, Brandabschnitte, Netzwerk)
+- Verträge profitabel betreiben (SLA, Zufriedenheit, Verlängerung)
+- Krisen beherrschen (Feuer, Stromausfall, Kühl-Ausfälle, Cyberangriffe)
+- Wirtschaftlich wachsen (Runway sichern, dann expandieren)
+
+## 2) Technischer Rahmen
+- Spiellogik: `datacenter.html` (Single Source of Truth)
+- Desktop-App: Electron (`electron/main.cjs` lädt `datacenter.min.html`)
+- Hauptdokumentation für Spieler: `SPIELERHANDBUCH.html`
+
+## 3) Gameplay-Loop
+1. Doppelboden + Trassen bauen.
+2. Strom/Kühlung/Netz stabilisieren (Trafo/NEA/USV, CRAC/CTower, MMR/XC).
+3. Racks/Cages mit Verträgen belegen.
+4. SLA-Zustand, Wartung, Events aktiv managen.
+5. Überschuss in Redundanz und Flächenerweiterung investieren.
+
+## 4) Aktuelle Kernwerte (Code-Stand)
+- Schwierigkeit: `kids`, `standard`.
+- Geschwindigkeit: Pause / Normal / Turbo.
+- Event-Typen: `fire`, `powerBlip`, `cyberAttack`, `coolingFail`.
+- NOC: 3 Field Engineers + 1 Admin pro NOC (Radius 11).
+- Sprinkler: 3 Stufen, Inert-Löschgas nur mit gültigem Brandabschnitt.
+
+## 5) Wichtig zu wissen
+- Wenn Doku und Code abweichen, gilt `datacenter.html`.
+- Das Gefühl „zu viel Chaos“ kommt oft aus: Turbo + überfälliger Wartung + fehlender Abdeckung (NOC/Sprinkler).
+- Für Diagnose ist der State-Dump der beste Einstieg (inkl. `eventDebug` und `healthReport`).
+
+## 6) Dateien für schnelles Onboarding
+- `datacenter.html`
+- `SPIELERHANDBUCH.html`
+- `claude.md`
+- `CHANGELOG.md`
+- `KNOWN_ISSUES.md`
