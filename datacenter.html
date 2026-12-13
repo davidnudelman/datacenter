@@ -14534,7 +14534,9 @@ function openDebugMenuAt(tx, ty, clientX, clientY) {
   }
   document.getElementById('dbg-actions').innerHTML = acts.join('');
   menu.style.display = 'block';
-  menu.style.left = Math.min(clientX, window.innerWidth - 230) + 'px';
+  menu.style.left = '0px';
+  const width = menu.offsetWidth;
+  menu.style.left = Math.max(0, clientX + width + 8 <= window.innerWidth ? clientX + 8 : clientX - width - 8) + 'px';
   menu.style.top = Math.max(5, Math.min(clientY, window.innerHeight - menu.offsetHeight - 8)) + 'px';
 }
 
@@ -18971,7 +18973,7 @@ function beginPointer(e) {
     endScreen(false);
     return;
   }
-  if (e.button === 2 || studio.menuFrozen) return;
+  if (e.button === 2 || (e.button === 0 && e.ctrlKey) || studio.menuFrozen) return;
   e.preventDefault();
   e.currentTarget.setPointerCapture(e.pointerId);
   contacts.set(e.pointerId, { x: e.clientX, y: e.clientY });
@@ -19078,6 +19080,7 @@ world.addEventListener(
 );
 world.addEventListener('contextmenu', (e) => {
   e.preventDefault();
+  resetGesture();
   const { tx, ty } = getWorldTile(e, true);
   if (inside(tx, ty)) openDebugMenuAt(tx, ty, e.clientX, e.clientY);
   else selectTool(null);

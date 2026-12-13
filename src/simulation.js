@@ -12558,7 +12558,9 @@ function openDebugMenuAt(tx, ty, clientX, clientY) {
   }
   document.getElementById('dbg-actions').innerHTML = acts.join('');
   menu.style.display = 'block';
-  menu.style.left = Math.min(clientX, window.innerWidth - 230) + 'px';
+  menu.style.left = '0px';
+  const width = menu.offsetWidth;
+  menu.style.left = Math.max(0, clientX + width + 8 <= window.innerWidth ? clientX + 8 : clientX - width - 8) + 'px';
   menu.style.top = Math.max(5, Math.min(clientY, window.innerHeight - menu.offsetHeight - 8)) + 'px';
 }
 

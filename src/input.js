@@ -59,7 +59,7 @@ function beginPointer(e) {
     endScreen(false);
     return;
   }
-  if (e.button === 2 || studio.menuFrozen) return;
+  if (e.button === 2 || (e.button === 0 && e.ctrlKey) || studio.menuFrozen) return;
   e.preventDefault();
   e.currentTarget.setPointerCapture(e.pointerId);
   contacts.set(e.pointerId, { x: e.clientX, y: e.clientY });
@@ -166,6 +166,7 @@ world.addEventListener(
 );
 world.addEventListener('contextmenu', (e) => {
   e.preventDefault();
+  resetGesture();
   const { tx, ty } = getWorldTile(e, true);
   if (inside(tx, ty)) openDebugMenuAt(tx, ty, e.clientX, e.clientY);
   else selectTool(null);
