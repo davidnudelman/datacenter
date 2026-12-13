@@ -1,6 +1,6 @@
 # Datacenter Manager · Campus Edition
 
-[Jetzt spielen](https://ipcjk.github.io/datacenter/) · [Handbuch](https://ipcjk.github.io/datacenter/SPIELERHANDBUCH.html)
+[Jetzt spielen](https://ipcjk.github.io/datacenter/) · [Handbuch](https://ipcjk.github.io/datacenter/SPIELERHANDBUCH.html) · [Player guide](https://ipcjk.github.io/datacenter/PLAYERGUIDE.html)
 
 ![Isometrische Ansicht des Alpenparks](campus.png)
 
