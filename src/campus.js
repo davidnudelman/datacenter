@@ -93,7 +93,7 @@ function startCampus(mode) {
   g.campus = blankCampus(mode.site, mode.layout);
   g.difficulty = mode.difficulty;
   g.money = START_BUDGET[g.difficulty];
-  g.dcName = siteInfo().name;
+  g.dcName = storedCompany() || siteInfo().name;
   g.lastTick = performance.now();
   g.lastOfferSpawnAt = Date.now();
   ensureStarterEntrance();
@@ -508,7 +508,7 @@ function settleCampusMonth() {
         g.money += a.reward;
         sfxContract();
         notify(
-          `${a.name} fertig · +${fm(a.reward)} und ${a.hard ? 2 : 1} Forschungspunkt${a.hard ? 'e' : ''}`,
+          `${a.name} fertig · +${fm(a.reward)} und ${a.hard ? 2 : 1} Forschungspunkt${pl(a.hard, 'e')}`,
           'good',
         );
         if (c.done % 3 === 0) {

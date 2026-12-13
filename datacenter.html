@@ -1973,7 +1973,1404 @@ OTHER DEALINGS IN THE FONT SOFTWARE.
 
 
 
+
+
 <script>
+'use strict';
+// Display-layer translation. Game logic and saves stay in German; visible text
+// (DOM text, a few attributes and canvas labels) is translated on the way out.
+// The English dictionary lives in i18n-en.js as German key -> English value.
+// `{}` in a key marks a runtime value; values may use `{}` or `{0}`, `{1}` to reorder.
+const LANG_KEY = 'campusLang';
+const COMPANY_KEY = 'campusCompany';
+const LANGS = { de: 'Deutsch', en: 'English' };
+let lang = 'de';
+try {
+  const saved = localStorage.getItem(LANG_KEY);
+  if (saved && LANGS[saved]) lang = saved;
+  else if (!/^de\b/i.test(navigator.language || '')) lang = 'en';
+} catch {}
+const WELCOME_KEY = 'campusWelcomed';
+const welcomed = () => {
+  try {
+    return !!localStorage.getItem(WELCOME_KEY);
+  } catch {
+    return true;
+  }
+};
+const numLocale = () => (lang === 'en' ? 'en-US' : 'de-DE');
+const storedCompany = () => {
+  try {
+    return localStorage.getItem(COMPANY_KEY) || '';
+  } catch {
+    return '';
+  }
+};
+
+const i18n = (() => {
+  const LETTER = /[A-Za-zÄÖÜäöüß]/;
+  const exact = new Map();
+  const outputs = new Set();
+  const templates = [];
+  let phraseRe = null;
+  const esc = (s) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  const norm = (s) => s.replace(/\s+/g, ' ').trim();
+  function load(dict) {
+    const phrases = [];
+    for (const [rawKey, value] of Object.entries(dict)) {
+      const key = norm(rawKey);
+      if (!key || value == null || key === value) continue;
+      outputs.add(norm(value.replace(/\{\d*\}/g, '')));
+      if (!key.includes('{}')) {
+        exact.set(key, value);
+        if (key.length >= 4 && /[A-Za-zÄÖÜäöüß]{3}/.test(key)) phrases.push(key);
+        continue;
+      }
+      const lits = key.split('{}');
+      const literal = lits.join('');
+      if (!LETTER.test(literal)) continue;
+      let i = 0;
+      const out = value.replace(/\{(\d*)\}/g, (_, n) => '\u0000' + (n === '' ? i++ : +n) + '\u0000');
+      templates.push({
+        re: new RegExp('^' + lits.map(esc).join('([\\s\\S]*?)') + '$'),
+        anchor: lits.reduce((a, b) => (b.length > a.length ? b : a), ''),
+        weight: literal.length,
+        out,
+      });
+      // Leading/trailing placeholders often hold icons that render as markup, not text.
+      const bare = key.replace(/^(\{\}\s*)+|(\s*\{\})+$/g, '').trim();
+      if (bare && !bare.includes('{}') && !exact.has(bare)) {
+        const bareValue = norm(value.replace(/^(\{\d*\}\s*)+|(\s*\{\d*\})+$/g, ''));
+        if (bareValue && !/\{\d*\}/.test(bareValue)) exact.set(bare, bareValue);
+      }
+    }
+    templates.sort((a, b) => b.weight - a.weight);
+    phrases.sort((a, b) => b.length - a.length);
+    if (phrases.length)
+      phraseRe = new RegExp('(?<![\\p{L}\\p{N}])(?:' + phrases.map(esc).join('|') + ')(?![\\p{L}\\p{N}])', 'gu');
+  }
+  const cache = new Map();
+  function core(c, depth) {
+    if (!LETTER.test(c) || outputs.has(c)) return c;
+    const hit = exact.get(c);
+    if (hit !== undefined) return hit;
+    if (depth > 3) return c;
+    for (const t of templates) {
+      if (t.anchor && !c.includes(t.anchor)) continue;
+      const m = t.re.exec(c);
+      if (!m) continue;
+      return t.out.replace(/\u0000(\d+)\u0000/g, (_, n) => {
+        const v = m[+n + 1] ?? '';
+        return v ? tr(v, depth + 1) : v;
+      });
+    }
+    // Emoji/symbol prefixes and trailing punctuation.
+    const wrap = /^([^A-Za-zÄÖÜäöüß0-9$+\-(„"]*)([\s\S]*?)([.!?:…]*)$/u.exec(c);
+    if (wrap && (wrap[1] || wrap[3]) && wrap[2]) {
+      const inner = core(wrap[2], depth + 1);
+      if (inner !== wrap[2]) return wrap[1] + inner + wrap[3];
+    }
+    // Compound labels: "A · B", "A — B", "A: B", "A, B", "A / B".
+    const parts = c.split(/( · | — | – |: | \/ | \| |, |\(|\))/);
+    if (parts.length > 1) {
+      let changed = false;
+      const out = parts.map((p, i) => {
+        if (i % 2 || !p.trim()) return p;
+        const lead = p.match(/^\s*/)[0],
+          trail = p.match(/\s*$/)[0];
+        const v = core(p.trim(), depth + 1);
+        if (v !== p.trim()) changed = true;
+        return lead + v + trail;
+      });
+      if (changed) return out.join('');
+    }
+    if (phraseRe) {
+      const out = c.replace(phraseRe, (w) => exact.get(w) ?? w);
+      if (out !== c) return out;
+    }
+    return c;
+  }
+  function tr(s, depth = 0) {
+    if (lang === 'de' || s == null || s === '') return s;
+    s = String(s);
+    const cached = cache.get(s);
+    if (cached !== undefined) return cached;
+    const m = /^(\s*)([\s\S]*?)(\s*)$/.exec(s);
+    const body = norm(m[2]);
+    const res = body ? m[1] + core(body, depth) + m[3] : s;
+    if (cache.size > 30000) cache.clear();
+    const out = res === m[1] + body + m[3] ? s : res;
+    cache.set(s, out);
+    return out;
+  }
+
+  // ── DOM ──
+  const ATTRS = ['title', 'aria-label', 'placeholder', 'alt'];
+  const origText = new WeakMap();
+  const lastText = new WeakMap();
+  const origAttr = new WeakMap();
+  const skip = (el) => !!el?.closest?.('[translate="no"],script,style,textarea');
+  function textNode(n) {
+    const cur = n.data;
+    if (lastText.get(n) === cur) return;
+    const de = cur;
+    origText.set(n, de);
+    const en = lang === 'de' ? de : tr(de);
+    lastText.set(n, en);
+    if (en !== cur) n.data = en;
+  }
+  function attrs(el) {
+    for (const a of ATTRS) {
+      if (!el.hasAttribute(a)) continue;
+      let store = origAttr.get(el);
+      const cur = el.getAttribute(a);
+      if (store?.[a] && store[a].en === cur) continue;
+      if (!store) origAttr.set(el, (store = {}));
+      const en = lang === 'de' ? cur : tr(cur);
+      store[a] = { de: cur, en };
+      if (en !== cur) el.setAttribute(a, en);
+    }
+  }
+  function walkTree(root) {
+    if (root.nodeType === 3) {
+      if (!skip(root.parentElement)) textNode(root);
+      return;
+    }
+    if (root.nodeType !== 1 || skip(root)) return;
+    attrs(root);
+    const w = document.createTreeWalker(root, NodeFilter.SHOW_TEXT | NodeFilter.SHOW_ELEMENT, {
+      acceptNode: (n) =>
+        n.nodeType === 1 && n.matches('[translate="no"],script,style,textarea')
+          ? NodeFilter.FILTER_REJECT
+          : NodeFilter.FILTER_ACCEPT,
+    });
+    let n;
+    while ((n = w.nextNode())) n.nodeType === 3 ? textNode(n) : attrs(n);
+  }
+  function restoreTree(root) {
+    const w = document.createTreeWalker(root, NodeFilter.SHOW_TEXT | NodeFilter.SHOW_ELEMENT);
+    let n = root;
+    do {
+      if (n.nodeType === 3) {
+        const de = origText.get(n);
+        if (de !== undefined && lastText.get(n) === n.data) {
+          lastText.set(n, de);
+          n.data = de;
+        }
+      } else if (n.nodeType === 1) {
+        const store = origAttr.get(n);
+        if (store)
+          for (const a in store)
+            if (n.getAttribute(a) === store[a].en) {
+              n.setAttribute(a, store[a].de);
+              store[a].en = store[a].de;
+            }
+      }
+    } while ((n = w.nextNode()));
+  }
+  const observer = new MutationObserver((records) => {
+    if (lang === 'de') return;
+    for (const r of records) {
+      if (r.type === 'characterData') {
+        if (!skip(r.target.parentElement)) textNode(r.target);
+      } else if (r.type === 'attributes') {
+        if (!skip(r.target)) attrs(r.target);
+      } else for (const n of r.addedNodes) walkTree(n);
+    }
+  });
+  function observe() {
+    observer.observe(document.documentElement, {
+      subtree: true,
+      childList: true,
+      characterData: true,
+      attributes: true,
+      attributeFilter: ATTRS,
+    });
+  }
+
+  // ── Canvas ──
+  const C2D = CanvasRenderingContext2D.prototype;
+  for (const fn of ['fillText', 'strokeText', 'measureText']) {
+    const orig = C2D[fn];
+    C2D[fn] = function (text, ...rest) {
+      return orig.call(this, lang === 'de' ? text : tr(text), ...rest);
+    };
+  }
+
+  function apply() {
+    document.documentElement.lang = lang;
+    if (lang === 'de') restoreTree(document.documentElement);
+    else walkTree(document.documentElement);
+  }
+  return { load, tr, apply, observe };
+})();
+const tr = (s) => i18n.tr(s);
+
+function setLang(next) {
+  if (!LANGS[next]) return;
+  lang = next;
+  try {
+    localStorage.setItem(LANG_KEY, next);
+  } catch {}
+  i18n.apply();
+  if (typeof updateUI === 'function' && typeof studio !== 'undefined' && studio.ready) updateUI();
+}
+function setCompany(name) {
+  try {
+    localStorage.setItem(COMPANY_KEY, name);
+    localStorage.setItem(WELCOME_KEY, '1');
+  } catch {}
+}
+// Plural suffix: German ending when `many`, English "s".
+const pl = (many, de) => (many ? (lang === 'en' ? 's' : de) : '');
+
+;
+'use strict';
+// English UI text. Key: German source text as shown on screen. Generated from src/*.js, then hand-edited.
+// `{}` marks a runtime value; `{0}`, `{1}` reorder values.
+i18n.load({
+  "Mär": "Mar",
+  "Mai": "May",
+  "Okt": "Oct",
+  "Dez": "Dec",
+  "Doppelboden": "Raised floor",
+  "Doppelboden Hellgrau": "Raised floor light gray",
+  "Doppelboden Blau": "Raised floor blue",
+  "Doppelboden Grün": "Raised floor green",
+  "Doppelboden Pink": "Raised floor pink",
+  "Stromtrasse": "Power line",
+  "Klimaplatte": "Cooling plate",
+  "Brandwand": "Fire wall",
+  "Brandabschnitt-Öffnung": "Fire zone opening",
+  "Trafo": "Transformer",
+  "NEA (Dieselaggregat)": "Generator (Diesel)",
+  "USV Batterie": "UPS Battery",
+  "USV Schwungrad": "UPS Flywheel",
+  "CRAC-Unit": "CRAC unit",
+  "Kühlturm": "Cooling tower",
+  "Server-Rack": "Server rack",
+  "NOC-Raum": "NOC room",
+  "SOC-Zelle (Legacy)": "SOC cell (Legacy)",
+  "Löschanlage": "Fire suppression",
+  "Wasser": "Water",
+  "Radius 3 · Günstig · Wasserschaden → schwerer Ausfall, lange Reparatur": "Radius 3 · Cheap · Water damage → severe outage, long repair",
+  "Hochdrucknebel": "High-pressure mist",
+  "Radius 2 · Feinnebel → kurze Downtime": "Radius 2 · Fine mist → short downtime",
+  "Inert-Löschgas": "Inert gas",
+  "Radius 2 · FM-200/CO₂ → geringer Folgeschaden · benötigt Brandabschnitt": "Radius 2 · FM-200/CO₂ → minor collateral damage · needs fire zone",
+  "Starter-Rechenzentrum": "Starter data center",
+  "Lokaler Standort": "Local site",
+  "Stadt-Rechenzentrum": "City data center",
+  "Metropol-Standort": "Metro site",
+  "Regionales Rechenzentrum": "Regional data center",
+  "Überregionales Rechenzentrum": "Supra-regional data center",
+  "Landes-Rechenzentrum": "State data center",
+  "Multi-Site-Betrieb": "Multi-site operation",
+  "Nationaler Verbund": "National network",
+  "DACH-Verbund": "DACH network",
+  "Europäischer Verbund": "European network",
+  "Hyperscale-Campus": "Hyperscale campus",
+  "Hyperscale-Verbund": "Hyperscale network",
+  "Preisfokussiert": "Price-focused",
+  "Kostenfuchs": "Penny pincher",
+  "Planer": "Planner",
+  "SLA-Hardliner": "SLA hardliner",
+  "Effizienzfokus": "Efficiency focus",
+  "Bundesamt für Digitales": "Federal Office for Digital Affairs",
+  "Landesamt IT NRW": "State IT Office NRW",
+  "Stadtwerke Digital": "City Utilities Digital",
+  "Bundesnetzagentur": "Federal Network Agency",
+  "Statistisches Bundesamt": "Federal Statistics Office",
+  "Zentralarchiv IT": "Central Archive IT",
+  "Bundesrechenzentrum": "Federal Data Center",
+  "Agentur für Arbeit IT": "Employment Agency IT",
+  "Landesrechenzentrum Bayern": "Bavarian State Data Center",
+  "IT-Dienstleistungszentrum Bund": "Federal IT Service Center",
+  "🌙 Night-Compute-Deal": "🌙 Night Compute Deal",
+  "🏛 Behörden-Bundle": "🏛 Government Bundle",
+  "🚀 Burst-Interconnect": "🚀 Burst Interconnect",
+  "Infrastruktur": "Infrastructure",
+  "Strom- & Kühlversorgung der IT-Flächen": "Power & cooling supply of IT spaces",
+  "Auslastung {}%": "Utilization {}%",
+  "{}/{} IT-Flächen vermietet — hohe Auslastung = guter Score": "{}/{} IT spaces rented — high utilization = good score",
+  "Feuerschutz": "Fire protection",
+  "Sprinklerabdeckung kritischer Gebäude": "Sprinkler coverage of critical buildings",
+  "NOC-Abdeckung": "NOC coverage",
+  "IT-Gebäude unter NOC-Überwachung": "IT buildings under NOC monitoring",
+  "Zufriedenheit": "Satisfaction",
+  "Ø Kundenzufriedenheit aktiver Verträge": "Ø customer satisfaction of active contracts",
+  "Zuverlässigkeit": "Reliability",
+  "Aktive Verträge ohne Ausfall": "Active contracts without outage",
+  "XC-Netz": "XC network",
+  "Freie Cross-Connect-Ports (braucht MMR)": "Free cross-connect ports (needs MMR)",
+  "Basis-Ausbau": "Base expansion",
+  "Instabil": "Unstable",
+  "Exzellent": "Excellent",
+  "Sehr gut": "Very good",
+  "Stabil": "Stable",
+  "Aufbau": "Building up",
+  "Fragil": "Fragile",
+  "Bestandskunde": "Existing customer",
+  "{} Ausbau": "{} expansion",
+  "Kein aktiver XC-Port": "No active XC port",
+  "⚠ Aktiver XC-Vertrag — erst Vertrag kündigen lassen": "⚠ Active XC contract — let the contract be cancelled first",
+  "🔌 XC-Port getrennt": "🔌 XC port disconnected",
+  "aktueller Schritt": "current step",
+  "🎓 Intro: XC kommt später — erst Schritt „{}“ erledigen.": "🎓 Intro: XC comes later — finish step “{}” first.",
+  "🎓 Intro: Maximal {} XC-Port im Intro.": "🎓 Intro: Max {} XC port in the intro.",
+  "Nicht genug Kapital für XC-Port": "Not enough capital for XC port",
+  "Kein MMR in Reichweite": "No MMR in range",
+  "🔌 XC-Port aktiviert — Premium-Verträge verfügbar": "🔌 XC port activated — premium contracts available",
+  "für {}": "for {}",
+  "Zu wenig Kapital{} · Fehlt {} (Benötigt {} / Verfügbar {})": "Not enough capital{} · Missing {} (Needed {} / Available {})",
+  "Monat {}": "Month {}",
+  "Mind. 16 Doppelboden-Kacheln": "At least 16 raised floor tiles",
+  "40 Trassen-Teile (⚡/❄)": "40 line pieces (⚡/❄)",
+  "Ersten Kundenvertrag abschließen": "Close your first customer contract",
+  "Mind. 15.000 $ Miete pro Monat": "At least $15,000 rent per month",
+  "Einen Private Cage vermieten": "Rent out a Private Cage",
+  "Meet-Me-Room bauen & XC-Port aktivieren": "Build a Meet-Me-Room & activate an XC port",
+  "UF: 90 % Strom & Kühlung (mind. 2 IT)": "UF: 90 % power & cooling (min. 2 IT)",
+  "Monatsumsatz >= $40.000": "Monthly revenue >= $40,000",
+  "Monatsgewinn >= $15.000": "Monthly profit >= $15,000",
+  "Mind. 20 aktive IT-Flächen (Rack/Cage)": "At least 20 active IT spaces (Rack/Cage)",
+  "6 Monate in Folge UF >= 95/95": "6 months in a row UF >= 95/95",
+  "SLA-Stabilität: 6 Monate ohne Verstoß": "SLA stability: 6 months without breach",
+  "Mind. 3 aktive XC-Verträge": "At least 3 active XC contracts",
+  "Doppelboden legen (mind. 12 Kacheln)": "Lay raised floor (min. 12 tiles)",
+  "Trafo bauen (NEA/USV nur als Absicherung)": "Build a transformer (generator/UPS only as backup)",
+  "Stromtrasse vom Trafo aus legen": "Lay a power line from the transformer",
+  "Kühlanlage bauen (mit Stromtrasse versorgen)": "Build cooling (supply it with a power line)",
+  "Klimatrasse vom Klimagerät aus legen": "Lay a cooling line from the cooling unit",
+  "Ein versorgtes Rack setzen (⚡ + ❄)": "Place a supplied rack (⚡ + ❄)",
+  "MMR bauen und XC per Rechtsklick aktivieren": "Build an MMR and activate XC via right-click",
+  "Ersten Vertrag annehmen": "Accept your first contract",
+  "Lege Doppelboden (mind. 12 Kacheln)": "Lay raised floor (min. 12 tiles)",
+  "Ziehe mit gedrückter Maustaste eine kleine Fläche mit Doppelboden (im Intro empfohlen: bis {} Kacheln).": "Hold the mouse button and drag a small area of raised floor (recommended in the intro: up to {} tiles).",
+  "Baue 1-4 Racks (maximal 4)": "Build 1-4 racks (max 4)",
+  "Setze jetzt erste Racks (maximal {} im Intro).": "Now place your first racks (max {} in the intro).",
+  "Baue einen Trafo (NEA/USV sind Backup)": "Build a transformer (generator/UPS are backup)",
+  "Der Trafo ist die Grundversorgung. NEA/USV nutzt du später als Absicherung (maximal {} Trafo).": "The transformer is your base supply. You'll use generator/UPS later as backup (max {} transformer).",
+  "Baue eine Kühlanlage (mit Strom)": "Build cooling (with power)",
+  "Setze eine CRAC/Water-CRAC/Kühlturm-Anlage auf eine versorgte Fläche mit Stromtrasse vom Trafo (Klima-Bau-Budget max {}).": "Place a CRAC/Water-CRAC/cooling tower on a supplied area with a power line from the transformer (cooling build budget max {}).",
+  "Lege Stromtrasse (Rack + Kühlung verbinden)": "Lay a power line (connect rack + cooling)",
+  "Ziehe Stromtrasse so, dass sowohl Rack als auch Kühlgerät verbunden sind.": "Drag the power line so both the rack and the cooling unit are connected.",
+  "Lege Klimatrassen von der Kühlung": "Lay cooling lines from the cooling unit",
+  "Ziehe Klimaplatten vom Klimagerät aus, bis deine Racks gekühlt sind.": "Drag cooling plates from the cooling unit until your racks are cooled.",
+  "Baue 1 MMR": "Build 1 MMR",
+  "Setze genau einen Meet-Me-Room. Danach wird das Werkzeug automatisch abgewählt.": "Place exactly one Meet-Me-Room. The tool is then deselected automatically.",
+  "Aktiviere 1 XC-Port": "Activate 1 XC port",
+  "Per Rechtsklick auf Rack/Cage das Aktionsmenü öffnen und „XC-Port aktivieren“ klicken (maximal {} XC-Port im Intro).": "Right-click a rack/cage to open the action menu and click “Activate XC port” (max {} XC port in the intro).",
+  "Baue 1 NOC": "Build 1 NOC",
+  "Setze einen NOC-Raum als Leitstelle (maximal {} NOC im Intro).": "Place a NOC room as your control center (max {} NOC in the intro).",
+  "Nimm den ersten Vertrag an": "Accept your first contract",
+  "Öffne rechts bei Kundenanfragen ein Angebot und klicke auf „Annehmen“.": "Open an offer under customer requests on the right and click “Accept”.",
+  "🎓 Intro spielen gestartet: ohne Stress, Schritt für Schritt.": "🎓 Intro started: no stress, step by step.",
+  "12 Monate ohne SLA-Verstoß (mit aktiven Verträgen)": "12 months without SLA breach (with active contracts)",
+  "Monatsumsatz >= $80.000": "Monthly revenue >= $80,000",
+  "Mind. 6 aktive XC-Verträge": "At least 6 active XC contracts",
+  "Mind. 3 Brandabschnitte mit aktiven Kunden": "At least 3 fire zones with active customers",
+  "Nächster Schritt: Vertrag rechts annehmen": "Next step: accept a contract on the right",
+  "🏁 Kampagne: {} — +{}": "🏁 Campaign: {} — +{}",
+  "Noch kein Monatsabschluss verfügbar": "No month-end report available yet",
+  "⚡ Strom": "⚡ Power",
+  "❄ Kühlung": "❄ Cooling",
+  "🌐 Netzwerk": "🌐 Network",
+  "{}Mo": "{}mo",
+  "Keine aktiven Verträge": "No active contracts",
+  "⚡ Strom (Last)": "⚡ Power (load)",
+  "· Hitze": "· Heat",
+  "· Hitze {}": "· Heat {}",
+  "· Hitze {}x": "· Heat {}x",
+  "Lastfaktor {}x{}": "Load factor {}x{}",
+  "🛠 Unterhalt: Strom": "🛠 Upkeep: Power",
+  "🛠 Unterhalt: Kühlung": "🛠 Upkeep: Cooling",
+  "🛠 Unterhalt: IT": "🛠 Upkeep: IT",
+  "🛠 Unterhalt: Netzwerk": "🛠 Upkeep: Network",
+  "🛠 Unterhalt: Support": "🛠 Upkeep: Support",
+  "🏙 Netzgebühr (Trafo)": "🏙 Grid fee (Transformer)",
+  "🔌 XC-Betrieb": "🔌 XC operation",
+  "📋 Monatsreport — {}": "📋 Monthly report — {}",
+  "Umsatz": "Revenue",
+  "Kosten": "Costs",
+  "Netto": "Net",
+  "EINNAHMEN ({})": "INCOME ({})",
+  "Kunde": "Customer",
+  "/Mo": "/mo",
+  "Rest": "Left",
+  "Zufr.": "Sat.",
+  "Gesamt": "Total",
+  "AUSGABEN ({})": "EXPENSES ({})",
+  "Position": "Item",
+  "Betrag": "Amount",
+  "Ergebnis: {}": "Net result: {}",
+  "Schließen": "Close",
+  "leer": "empty",
+  "gespeichert": "saved",
+  "{} · Monat {}/{} · {} $ · Verträge {}": "{} · Month {}/{} · {} $ · Contracts {}",
+  "(unbekanntes Format)": "(unknown format)",
+  "Laden abgebrochen": "Load cancelled",
+  "Spielstand nutzt groessere Karte als diese Version (GW×GH).": "Save uses a larger map than this version (GW×GH).",
+  "Lade zuerst einen laufenden Spielstand.": "Load a running save first.",
+  "💾 Spielstand gespeichert auf Slot {} · Kachel 0…{} × 0…{}": "💾 Game saved to slot {} · Tile 0…{} × 0…{}",
+  "💾 Slot {} gespeichert": "💾 Slot {} saved",
+  "Speichern fehlgeschlagen": "Save failed",
+  "Autosave fehlgeschlagen. JSON exportieren, um den Spielstand zu sichern.": "Autosave failed. Export JSON to back up your save.",
+  "Autosave (vorher) ist leer": "Autosave (previous) is empty",
+  "Autosave ist leer": "Autosave is empty",
+  "Autosave von neuerer Version": "Autosave from a newer version",
+  "📂 Autosave (vorher) geladen": "📂 Autosave (previous) loaded",
+  "📂 Autosave geladen": "📂 Autosave loaded",
+  "Autosave (vorher) Laden fehlgeschlagen": "Loading autosave (previous) failed",
+  "Autosave Laden fehlgeschlagen": "Loading autosave failed",
+  "Slot {} ist leer": "Slot {} is empty",
+  "Spielstand von neuerer Version — bitte Seite aktualisieren": "Save from a newer version — please refresh the page",
+  "📂 Spielstand geladen aus Slot {}": "📂 Save loaded from slot {}",
+  "📂 Slot {} geladen": "📂 Slot {} loaded",
+  "Laden fehlgeschlagen": "Load failed",
+  "📂 Spielstand automatisch geladen (Autosave)": "📂 Save loaded automatically (Autosave)",
+  "📂 Spielstand automatisch geladen (Autosave vorher)": "📂 Save loaded automatically (Autosave previous)",
+  "📂 Spielstand automatisch geladen (Slot {})": "📂 Save loaded automatically (Slot {})",
+  "📂 Laden": "📂 Load",
+  "📂 Leer": "📂 Empty",
+  "Autosave (vorher)": "Autosave (previous)",
+  "(aktiv)": "(active)",
+  "💾 Speichern": "💾 Save",
+  "⭐ Aktiv": "⭐ Active",
+  "💾 Speicherstände": "💾 Saves",
+  "JSON exportieren": "Export JSON",
+  "JSON importieren": "Import JSON",
+  "Strg+S/L nutzt den aktiven Slot ({}). Autosave wird monatlich geschrieben; „Autosave (vorher)“ bleibt als Rollback erhalten.": "Ctrl+S/L uses the active slot ({}). Autosave is written monthly; “Autosave (previous)” is kept as a rollback.",
+  "Brandabschnitt {}": "Fire zone {}",
+  "Bauinsel {}": "Build island {}",
+  "Einzelgebäude {}": "Single building {}",
+  "📋 State-Dump in Zwischenablage kopiert": "📋 State dump copied to clipboard",
+  "📋 State-Dump": "📋 State dump",
+  "Clipboard blockiert. Bitte Text unten kopieren und senden:": "Clipboard blocked. Please copy the text below and send it:",
+  "JSON ungültig": "Invalid JSON",
+  "Unbekanntes JSON-Format (erwarte Dump mit \"state\" oder direkten State)": "Unknown JSON format (expected dump with \"state\" or a direct state)",
+  "JSON stammt aus neuerer Version — bitte Seite aktualisieren": "JSON is from a newer version — please refresh the page",
+  "JSON konnte nicht angewendet werden": "JSON could not be applied",
+  "🧪 JSON-Spielstand geladen": "🧪 JSON save loaded",
+  "Datei konnte nicht gelesen werden": "File could not be read",
+  "Kein JSON eingefügt": "No JSON pasted",
+  "🧪 Spielstand importieren": "🧪 Import save",
+  "Unterstützt: kompletter Dump (": "Supported: full dump (",
+  ") oder direkter Save-State.": ") or direct save state.",
+  "📄 Datei wählen": "📄 Choose file",
+  "📂 JSON laden": "📂 Load JSON",
+  "Bestätigen": "Confirm",
+  "Abbrechen": "Cancel",
+  "🎓 Intro: Erst Schritt „{}“ abschließen.": "🎓 Intro: Finish step “{}” first.",
+  "🎓 Intro: Maximal {} Trafo im Intro.": "🎓 Intro: Max {} transformer in the intro.",
+  "🎓 Intro: Maximal {} Racks im Intro.": "🎓 Intro: Max {} racks in the intro.",
+  "🎓 Intro: Maximal {} MMR im Intro.": "🎓 Intro: Max {} MMR in the intro.",
+  "🎓 Intro: Maximal {} NOC im Intro.": "🎓 Intro: Max {} NOC in the intro.",
+  "🎓 Intro: Klima-Bau-Budget erreicht ({}).": "🎓 Intro: Cooling build budget reached ({}).",
+  "Keine XC-fähigen Rack/Cage im Raster (MMR-Reichweite prüfen)": "No XC-capable rack/cage in the grid (check MMR range)",
+  "XC-Raster": "XC grid",
+  "🔌 XC-Raster: {} Port(s) aktiviert · {}": "🔌 XC grid: {} port(s) activated · {}",
+  "Keine XC-Ports aktiviert": "No XC ports activated",
+  "ausgefallenes Klimagerät": "failed cooling unit",
+  "❄ Kühl-Neubau gesperrt: erst {} reparieren.": "❄ New cooling builds locked: repair {} first.",
+  "🔥 Löschanlage kann während eines aktiven Brands nicht platziert werden!": "🔥 Fire suppression can't be placed during an active fire!",
+  "{}× {} platziert": "{}× {} placed",
+  "🎉 Bau-Bonus: +{}": "🎉 Build bonus: +{}",
+  "⚠ Sales Office bereits vorhanden — nur 1 pro Rechenzentrum erlaubt": "⚠ Sales Office already exists — only 1 per data center allowed",
+  "Keine gültige Platzierung möglich (Fläche/Kapital prüfen)": "No valid placement possible (check area/capital)",
+  "… +{} weitere": "… +{} more",
+  "🧱 Brandabschnitt-Öffnung": "🧱 Fire zone opening",
+  "Brandabschnitt-Öffnung an": "Fire zone opening at",
+  "Kachel(n) nötig:": "Tile(s) needed:",
+  "Zusätzliche Kosten:": "Additional costs:",
+  "Jetzt bauen?": "Build now?",
+  "Bauen": "Build",
+  "Abbruchkosten ({})": "Demolition costs ({})",
+  "15% Schrottpreis ({})": "15% scrap value ({})",
+  "30% Rückerstattung ({})": "30% refund ({})",
+  "🔥 Abriss gesperrt: zu nah am Brand (Radius {})": "🔥 Demolish locked: too close to the fire (radius {})",
+  "🔥 Gebäude brennt — erst löschen!": "🔥 Building is on fire — put it out first!",
+  "Aktiver Vertrag – kein Abriss!": "Active contract – can't demolish!",
+  "⚠ {} XC-Port(s) hängen an diesem MMR: {} — erst XC-Verbindungen aufheben oder zweites MMR in Reichweite bauen.": "⚠ {} XC port(s) depend on this MMR: {} — remove the XC connections first or build a second MMR in range.",
+  "🗑 Schutt beseitigt — Abbruchkosten: {}": "🗑 Debris cleared — demolition costs: {}",
+  "Abgerissen — {}": "Demolished — {}",
+  "Unterflur-Element entfernt": "Underfloor element removed",
+  "Doppelboden bleibt erhalten — Abriss entfernt nur Inhalte": "Raised floor stays — demolish only removes contents",
+  "🔥 Abriss-Raster gesperrt: Brand im Sicherheitsradius ({})": "🔥 Demolish grid locked: fire within safety radius ({})",
+  "Keine gueltigen Objekte zum Abriss in der Flaeche": "No valid objects to demolish in the area",
+  "Fläche abgerissen": "Area demolished",
+  "🛟 Kids-Schutz: {} bleibt aktiv (nur Zufriedenheit gesenkt).": "🛟 Kids protection: {} stays active (only satisfaction lowered).",
+  "Marge: nicht berechenbar": "Margin: can't be calculated",
+  "⚪ Marge knapp / ausgeglichen": "⚪ Margin tight / break-even",
+  "🟢 Marge gut": "🟢 Margin good",
+  "🟡 Marge mittel": "🟡 Margin medium",
+  "🔴 Marge schwach": "🔴 Margin weak",
+  "Neue Anfrage: {}": "New request: {}",
+  "Angebot": "Offer",
+  "2 Brandabschnitte": "2 fire zones",
+  "⚠ Debug-Angebot fehlgeschlagen: kein Profil \"{}\" gefunden": "⚠ Debug offer failed: no profile \"{}\" found",
+  "🧪 Debug-Angebot ({}): {}": "🧪 Debug offer ({}): {}",
+  "Manuell": "Manual",
+  "Auto-Verlängerung": "Auto-renewal",
+  "Alles automatisch": "Fully automatic",
+  "🎓 Intro: Rechts ist ein passendes Angebot bereit — bitte annehmen.": "🎓 Intro: A matching offer is ready on the right — please accept it.",
+  "+{} Mo": "+{} mo",
+  "🔄 {} verlängert — +{} Mo · {}/Mo": "🔄 {} renewed — +{} mo · {}/mo",
+  "🔄 {} verlängert!": "🔄 {} renewed!",
+  "(XC-Port erforderlich)": "(XC port required)",
+  "🧱 Angebot verlangt 2 Brandabschnitte: passende freie Flächen fehlen.": "🧱 Offer requires 2 fire zones: no matching free areas.",
+  "Zu wenig freie {} mit UF{}! Brauche {}, habe {}": "Not enough free {} with UF{}! Need {}, have {}",
+  "Nicht genug Strom für diese Kundenlast!": "Not enough power for this customer load!",
+  "Nicht genug Kühlung für diese Kundenlast!": "Not enough cooling for this customer load!",
+  "✓ {} – {}/Mo · {} Mo": "✓ {} – {}/mo · {} mo",
+  "· Last {} kW / {} T": "· Load {} kW / {} T",
+  "✓ {} – {}/Mo · {} Mo{}": "✓ {} – {}/mo · {} mo{}",
+  "+{}/Mo": "+{}/mo",
+  "✓ {} unterschreibt!": "✓ {} signs!",
+  "📡 Peering-Note: Zusätzlicher Datenknoten im Umfeld erhöht Sichtbarkeit bei XC-Kunden.": "📡 Peering note: An additional data node nearby increases visibility with XC customers.",
+  "📰 Branchenfunk: Dein DC gilt als „zuverlässig“ — mehr hochwertige Leads wahrscheinlich.": "📰 Industry buzz: Your DC is considered “reliable” — more high-quality leads likely.",
+  "⚡ Strompreise normalisiert": "⚡ Power prices normalized",
+  "🌡 Hitzewelle vorbei — Kühlkosten normalisieren sich": "🌡 Heat wave over — cooling costs normalizing",
+  "🎁 Kids-Bonus: +{}": "🎁 Kids bonus: +{}",
+  "🎈 Kids-Moment: Extra-Kundenanfrage!": "🎈 Kids moment: Extra customer request!",
+  "🛠 Kids-Hilfe: {} wurde stabilisiert.": "🛠 Kids help: {} was stabilized.",
+  "{}: {} Einnahmen · −{} Kosten = {} (⚡{} · ❄{} · 🛠{} · 🏙{} · 🔌{})": "{}: {} income · −{} costs = {} (⚡{} · ❄{} · 🛠{} · 🏙{} · 🔌{})",
+  "🌡 Hitzewelle aktiv: Energiekosten-Faktor {}x · PUE {}": "🌡 Heat wave active: energy cost factor {}x · PUE {}",
+  "⚠ PUE {} — Ineffizientes Design: +{}% Energieaufschlag": "⚠ PUE {} — Inefficient design: +{}% energy surcharge",
+  "📊 IT: Racks frei {} · gebucht {} · gesamt {} | Cages frei {} · gebucht {} · gesamt {} | Verträge {}": "📊 IT: Racks free {} · booked {} · total {} | Cages free {} · booked {} · total {} | Contracts {}",
+  "{} diesen Monat": "{} this month",
+  "{} Verlust!": "{} loss!",
+  "⚠ Strom-Kapazität über 90 %! Mehr Netzanschluss/Generator bauen.": "⚠ Power capacity over 90 %! Build more grid connection/generators.",
+  "⚡ Strom-Kapazität über 75 % — Ausbau planen.": "⚡ Power capacity over 75 % — plan an expansion.",
+  "⚠ Kühlungs-Kapazität über 90 %! Mehr CRAC/Kühlturm bauen.": "⚠ Cooling capacity over 90 %! Build more CRAC/cooling towers.",
+  "❄ Kühlungs-Kapazität über 75 % — Ausbau planen.": "❄ Cooling capacity over 75 % — plan an expansion.",
+  "🚿 Löschanlagen-Watch: {} kritische Gebäude ohne aktiven Löschradius.": "🚿 Fire suppression watch: {} critical buildings without active suppression radius.",
+  "🛡 Design-Bonus: {} Monate stabil redundant — +{}": "🛡 Design bonus: {} months of stable redundancy — +{}",
+  "🛡 Stabilitätsbonus +{}": "🛡 Stability bonus +{}",
+  "🌡 {} verliert Kühlung — Risiko steigt in den nächsten Monaten": "🌡 {} is losing cooling — risk rises over the next months",
+  "♨ {} läuft heiß — Ausfall ist jetzt möglich": "♨ {} is running hot — failure is now possible",
+  "♨ Überhitzung: {} ausgefallen ({} Mo ohne Kühlung)": "♨ Overheating: {} failed ({} mo without cooling)",
+  "⚠ {} ausgefallen — Wartung überfällig! ({} Mo)": "⚠ {} failed — maintenance overdue! ({} mo)",
+  "🛠 NOC priorisiert Störungen — Wartungen warten kurz": "🛠 NOC prioritizes faults — maintenance waits briefly",
+  "🔧 Auto-Wartung: {} ({} Mo)": "🔧 Auto-maintenance: {} ({} mo)",
+  "😡 {} ist extrem unzufrieden — droht mit Kündigung!": "😡 {} is extremely unhappy — threatening to cancel!",
+  "😡 {} kündigt wegen mangelhaftem Service!": "😡 {} cancels due to poor service!",
+  "📋 {}: Vertrag läuft in 3 Monaten ab ({}/Mo)": "📋 {}: Contract expires in 3 months ({}/mo)",
+  "📦 {} ausgezogen — {}/Mo Einnahmen weg": "📦 {} moved out — {}/mo income gone",
+  "🔄 {} automatisch verlängert — +{} Mo · {}/Mo": "🔄 {} renewed automatically — +{} mo · {}/mo",
+  "· davon {} mit Rabatt": "· {} of them discounted",
+  "🔄 {} Verlängerungsangebot(e) eingegangen{}": "🔄 {} renewal offer(s) received{}",
+  "😐 {} Kunde(n) wollen nicht verlängern": "😐 {} customer(s) don't want to renew",
+  "🔄 {} Verlängerungsangebot(e) abgelaufen": "🔄 {} renewal offer(s) expired",
+  "📭 {} Anfrage(n) abgelaufen": "📭 {} request(s) expired",
+  "noch keine Prüfung": "no check yet",
+  "{} {}-Anlage aktiviert — {} wird gelöscht…": "{} {} system activated — extinguishing {}…",
+  "🧪 Fire-Tuning auf Defaults zurückgesetzt": "🧪 Fire tuning reset to defaults",
+  "⛽ NOC priorisiert Auftanken ({})": "⛽ NOC prioritizes refueling ({})",
+  "⛽ NOC schickt Techniker zum Auftanken ({})": "⛽ NOC sends technician to refuel ({})",
+  "💥 {} — Feuer gelöscht, aber kritische Energieanlage ist Totalschaden (nicht reparierbar).": "💥 {} — Fire out, but critical power equipment is a total loss (not repairable).",
+  "🚒 {} — Feuer gelöscht, aber schwerer Brandschaden.": "🚒 {} — Fire out, but heavy fire damage.",
+  "Strom und Kühlung fehlen": "Power and cooling missing",
+  "Strom fehlt": "Power missing",
+  "Kühlung fehlt": "Cooling missing",
+  "🛠 Reparatur pausiert: {} ({})": "🛠 Repair paused: {} ({})",
+  "✅ {} repariert": "✅ {} repaired",
+  "⛽ Auftanken fehlgeschlagen: {} fehlen": "⛽ Refueling failed: {} short",
+  "⛽ {} aufgetankt ({})": "⛽ {} refueled ({})",
+  "🧑‍💻 Admin stabilisiert SLA bei {} (+2 Mo, einmalig)": "🧑‍💻 Admin stabilizes SLA at {} (+2 mo, one-time)",
+  "🔧 {} gewartet — Alter zurückgesetzt": "🔧 {} maintained — age reset",
+  "🧱 {} ist Totalschaden und nicht reparierbar. Bitte neu bauen.": "🧱 {} is a total loss and not repairable. Please rebuild.",
+  "🛠 Einsatz nicht gestartet: {} ({})": "🛠 Dispatch not started: {} ({})",
+  "Techniker bereits unterwegs (manuelle Priorität aktiv)": "Technician already en route (manual priority active)",
+  "Bestehender Wartungsauftrag auf Reparatur umgestellt": "Existing maintenance job switched to repair",
+  "Löschtrupp": "Fire crew",
+  "Einsatztechniker": "Field technician",
+  "⚠ Kein {} im NOC verfügbar": "⚠ No {} available in the NOC",
+  "🚒 Kein freier Löschtrupp verfügbar — laufende Brand-Einsätze werden nicht überschrieben": "🚒 No free fire crew available — ongoing fire dispatches won't be overridden",
+  "Techniker": "Technician",
+  "⚠ Kein {} verfügbar!": "⚠ No {} available!",
+  "🚒 Löschtrupp": "🚒 Fire crew",
+  "🔧 Techniker": "🔧 Technician",
+  "(Auftrag überschrieben)": "(job overridden)",
+  "(kehrt danach zurück)": "(returns afterwards)",
+  "{} auf dem Weg zu {}…{}": "{} on the way to {}…{}",
+  "🧑‍💻 Admin incident response zu {} unterwegs": "🧑‍💻 Admin incident response en route to {}",
+  "⚠ Kein NOC in Reichweite — {} ohne Betreuung! Schaden eskaliert!": "⚠ No NOC in range — {} unattended! Damage escalating!",
+  "🔧 NOC schickt Techniker zu {}…": "🔧 NOC sends technician to {}…",
+  "📐 {} freigeschaltet — {}×{} Kacheln verfügbar!": "📐 {} unlocked — {}×{} tiles available!",
+  "Nicht genug Kapital für Überstunden": "Not enough capital for overtime",
+  "Kein Techniker zugewiesen": "No technician assigned",
+  "⚡ Überstunden aktiviert — Reparatur 3× schneller": "⚡ Overtime activated — repair 3× faster",
+  "Reparatur/Wartung bereits in Auftrag…": "Repair/maintenance already ordered…",
+  "⛔ Reparaturen haben Priorität — Wartung wird zurückgestellt": "⛔ Repairs have priority — maintenance postponed",
+  "Kein freier Einsatztechniker verfügbar": "No free field technician available",
+  "⚠ Kein freier Techniker verfügbar!": "⚠ No free technician available!",
+  "(Techniker aus nächstem NOC)": "(technician from nearest NOC)",
+  "🔧 Wartung beauftragt: {}": "🔧 Maintenance ordered: {}",
+  "↪ Einsatztechniker aus Patrouille umgeleitet ({})": "↪ Field technician rerouted from patrol ({})",
+  "[TECHDBG] debugMaintenanceAt: kein Gebäude bei": "[TECHDBG] debugMaintenanceAt: no building at",
+  "Nur für NEA verfügbar": "Only available for generator",
+  "⛽ Auftanken noch im Cooldown ({} Mo)": "⛽ Refueling still on cooldown ({} mo)",
+  "Auftanken bereits beauftragt (manuelle Priorität aktiv)": "Refueling already ordered (manual priority active)",
+  "Kein Einsatztechniker verfügbar": "No field technician available",
+  "⚠ Kein Techniker verfügbar!": "⚠ No technician available!",
+  "⛽ Auftanken beauftragt: {}": "⛽ Refueling ordered: {}",
+  "⛽ {}: Tank auf {}% gesetzt": "⛽ {}: Tank set to {}%",
+  "⚡ {} ausgefallen ({})": "⚡ {} failed ({})",
+  "❄ Klima-Ausfall": "❄ Cooling failure",
+  "❄ Klimagerät ausgefallen: {}": "❄ Cooling unit failed: {}",
+  "🌡 Kühlung fehlt jetzt bei {} Kundenflächen (Racks {} · Cages {})": "🌡 Cooling now missing at {} customer areas (Racks {} · Cages {})",
+  "✅ Kühl-Redundanz greift: keine direkte Kundenfläche ohne Kühlung": "✅ Cooling redundancy kicks in: no customer area directly without cooling",
+  "⚡ Netzausfall — USV überbrückt, NEA synchronisiert": "⚡ Grid outage — UPS bridging, generator synchronized",
+  "⚡ Netzausfall ({} Mo): USV überbrückt {} kW, NEA übernimmt nach {} Mo": "⚡ Grid outage ({} mo): UPS bridges {} kW, generator takes over after {} mo",
+  "⚠ USV-Leistung zu niedrig — Last fällt ab": "⚠ UPS power too low — load drops",
+  "⚠ Netzausfall ({} Mo): USV-Leistung zu niedrig ({} / {} kW), Last fällt trotz USV aus bis NEA übernimmt": "⚠ Grid outage ({} mo): UPS power too low ({} / {} kW), load drops despite UPS until generator takes over",
+  "⚡ Netzausfall — keine USV, NEA synchronisiert": "⚡ Grid outage — no UPS, generator synchronized",
+  "⚡ Netzausfall ({} Mo): keine USV, NEA übernimmt erst nach {} Mo": "⚡ Grid outage ({} mo): no UPS, generator takes over only after {} mo",
+  "⚡ Netzausfall — nur USV-Puffer aktiv": "⚡ Grid outage — only UPS buffer active",
+  "⚡ Netzausfall ({} Mo): nur USV-Puffer aktiv ({} kW), kein NEA vorhanden": "⚡ Grid outage ({} mo): only UPS buffer active ({} kW), no generator present",
+  "⚠ USV-Leistung zu niedrig — Strom fällt aus": "⚠ UPS power too low — power fails",
+  "⚠ Netzausfall ({} Mo): USV-Leistung zu niedrig ({} / {} kW), Strom fällt trotz USV aus": "⚠ Grid outage ({} mo): UPS power too low ({} / {} kW), power fails despite UPS",
+  "⚡ Netzausfall — kein NEA aktiv": "⚡ Grid outage — no generator active",
+  "⚡ Netzausfall ({} Mo): weder USV noch NEA verfügbar": "⚡ Grid outage ({} mo): neither UPS nor generator available",
+  "⚡ Trafo-Unterdeckung: {} kW fehlen — Netzausfall startet": "⚡ Transformer shortfall: {} kW missing — grid outage starting",
+  "⛽ NEA leer — Notstromleistung fällt weg!": "⛽ Generator empty — backup power lost!",
+  "USV erschöpft · keine Notstromleistung": "UPS depleted · no backup power",
+  "⛽ NEA online — Notstrom stabil": "⛽ Generator online — backup power stable",
+  "⛽ NEA synchronisiert: Notstromversorgung aktiv": "⛽ Generator synchronized: backup power active",
+  "⚡ Netzversorgung stabil": "⚡ Grid supply stable",
+  "⚡ Netzversorgung wieder stabil": "⚡ Grid supply stable again",
+  "⚠ USV-Unterdeckung: {} / {} kW — Strom fällt trotz USV teilweise aus": "⚠ UPS shortfall: {} / {} kW — power partially fails despite UPS",
+  "⚡ {} ohne USV-Puffer ausgefallen": "⚡ {} failed without UPS buffer",
+  "Unterdeckung im Netzausfall": "Shortfall during grid outage",
+  "🔥 FEUER!": "🔥 FIRE!",
+  "🔥 Feuer bei {} {}!": "🔥 Fire at {} {}!",
+  "🧯 Keine Panik/Angst: Im Kids-Modus breitet sich Feuer nicht aus.": "🧯 No panic: In Kids mode, fire doesn't spread.",
+  "🧯 Kids-Hilfe: Feuerwehr wurde direkt alarmiert.": "🧯 Kids help: Fire brigade was alerted directly.",
+  "forciert (Lang-kein-Event-Boost)": "forced (long-no-event boost)",
+  "kein Event (Chance nicht getroffen)": "no event (chance not hit)",
+  "Event ausgelöst": "Event triggered",
+  "kein Event (kein gültiger Kandidat)": "no event (no valid candidate)",
+  "Basisbetrieb": "Base operation",
+  "Cyber-Upgrade I": "Cyber Upgrade I",
+  "Einsatz läuft ({}s)": "Dispatch running ({}s)",
+  "Einsatz aktiv": "Dispatch active",
+  "Bereit": "Ready",
+  "NOC nicht gefunden": "NOC not found",
+  "NOC ist bereits max. aufgerüstet": "NOC is already fully upgraded",
+  "NOC Cyber-Upgrade": "NOC Cyber Upgrade",
+  "🛡 {} aktiv": "🛡 {} active",
+  "🛡 {} auf {} aufgerüstet": "🛡 {} upgraded to {}",
+  "Kein aktiver Cyberangriff": "No active cyberattack",
+  "Cyberziel nicht gefunden": "Cyber target not found",
+  "Cyberziel nicht mehr vorhanden": "Cyber target no longer exists",
+  "NOC nicht bereit / nicht in Reichweite": "NOC not ready / not in range",
+  "Kein freies Cyber-NOC verfügbar": "No free cyber NOC available",
+  "(Fern-Einsatz)": "(remote dispatch)",
+  "🛡 NOC-Cyberteam rückt aus ({}s) → {}": "🛡 NOC cyber team deploys ({}s) → {}",
+  "✅ NOC-Cyberteam neutralisiert Angriff bei {}": "✅ NOC cyber team neutralizes attack at {}",
+  "🛡 NOC dämpft Angriff: Breach jetzt {}%": "🛡 NOC dampens attack: breach now {}%",
+  "🛡 NOC-Cyberteam: Ziel nicht mehr aktiv, Rückkehr zum NOC": "🛡 NOC cyber team: target no longer active, returning to NOC",
+  "Cyberangriff-Ziel nicht mehr vorhanden": "Cyberattack target no longer exists",
+  "Cyber-Notfallteam": "Cyber emergency team",
+  "🛡 Cyber-Notfallteam aktiv bei {} ({}s)": "🛡 Cyber emergency team active at {} ({}s)",
+  "💀 CYBERANGRIFF auf MMR {}!": "💀 CYBERATTACK on MMR {}!",
+  "· Cyber-NOC {}": "· Cyber NOC {}",
+  "💻 Cyberangriff gestartet: {}": "💻 Cyberattack started: {}",
+  "💥 MMR DURCH CYBERANGRIFF ZERSTÖRT": "💥 MMR DESTROYED BY CYBERATTACK",
+  "💥 Cyber-Raid erfolgreich: {} zerstört · {} XC-Port(s) getrennt": "💥 Cyber raid successful: {} destroyed · {} XC port(s) disconnected",
+  "❌ {} XC-Vertrag/Verträge gekündigt": "❌ {} XC contract(s) cancelled",
+  "🛡 Cyberangriff abgewehrt: {} gesichert": "🛡 Cyberattack repelled: {} secured",
+  "🛡 Cyberangriff abgewehrt: {} (abgebrochen, kein Durchbruch)": "🛡 Cyberattack repelled: {} (aborted, no breach)",
+  "🚒 Externe Feuerwehr alarmiert": "🚒 External fire brigade alerted",
+  "🚒 Großbrand! Feuerwehr rückt": "🚒 Major fire! Fire brigade arrives",
+  "{} mit {} Kräften an.": "{} with {} units.",
+  "🚒 FEUERWEHR EINSATZ": "🚒 FIRE BRIGADE DISPATCH",
+  "Kein aktiver Brand für einen Feuerwehr-Einsatz": "No active fire for a fire brigade dispatch",
+  "🚒 Feuerwehr ist bereits im Einsatz": "🚒 Fire brigade is already deployed",
+  "Nicht genug Kapital für die Feuerwehr ({})": "Not enough capital for the fire brigade ({})",
+  "🚒 Feuerwehr-Einsatz beendet — Kräfte rücken ab": "🚒 Fire brigade dispatch over — units withdrawing",
+  "🚒 Einsatz beendet": "🚒 Dispatch over",
+  "🚒 {} gelöscht — im Kids-Modus nur Ausfall (kein Totalschaden).": "🚒 {} extinguished — in Kids mode only an outage (no total loss).",
+  "🚒 {} gelöscht, aber Totalschaden — Abriss nötig": "🚒 {} extinguished, but total loss — demolition needed",
+  "💧 {} gelöscht — Wasserschaden, lange Reparatur nötig!": "💧 {} extinguished — water damage, long repair needed!",
+  "🌫 {} gelöscht — kurze Downtime.": "🌫 {} extinguished — short downtime.",
+  "☁ {} — Feuer gelöscht, geringer Folgeschaden (kurze Nachreparatur).": "☁ {} — Fire out, minor follow-up damage (short touch-up repair).",
+  "🧯 FEUER EINGEDÄMMT": "🧯 FIRE CONTAINED",
+  "🧯 {} ist ausgefallen, aber bleibt erhalten (Kids-Modus).": "🧯 {} has failed but is preserved (Kids mode).",
+  "🚧 VERNICHTET!": "🚧 DESTROYED!",
+  "🚧 {} durch Feuer vernichtet — Abriss nötig!": "🚧 {} destroyed by fire — demolition needed!",
+  "🔥 Feuer springt auf {} über!": "🔥 Fire spreads to {}!",
+  "Ausfall": "Outage",
+  "⏱ SLA startet: {} ({})": "⏱ SLA starts: {} ({})",
+  "🛟 Einsteiger-Schutz: {} bleibt aktiv, bitte Service stabilisieren.": "🛟 Beginner protection: {} stays active, please stabilize service.",
+  "❌ {} kündigt wegen SLA-Verletzung ({})!": "❌ {} cancels due to SLA breach ({})!",
+  "{} kündigt!": "{} cancels!",
+  "Cyber {}% · Cyber-NOC {}": "Cyber {}% · Cyber NOC {}",
+  "Abwehr gewinnt": "Defense winning",
+  "Abwehr verliert": "Defense losing",
+  "Notfallteam aktiv {}s": "Emergency team active {}s",
+  "NOC [N] · grün=versorgt · rot=unversorgt": "NOC [N] · green=covered · red=uncovered",
+  "LÖSCHRADIUS [🚿] · grün=im Radius · rot=ohne Schutz": "SUPPRESSION RADIUS [🚿] · green=in radius · red=unprotected",
+  "USV-KAPAZITÄT [U] {} kW verfügbar · {} kW Last · {}%": "UPS CAPACITY [U] {} kW available · {} kW load · {}%",
+  "⚠ {} kW ungesichert": "⚠ {} kW unprotected",
+  "🔒 Gesperrt": "🔒 Locked",
+  "KT OFF": "CT OFF",
+  "ja": "yes",
+  "nein": "no",
+  "+{} kW (bei Netzausfall)": "+{} kW (during grid outage)",
+  "keine Bridge-Leistung im aktuellen Zustand": "no bridge power in current state",
+  "keine Bridge-Leistung (kein Netzanschluss)": "no bridge power (no grid connection)",
+  "ZERSTÖRT": "DESTROYED",
+  "SLA: {}Mo": "SLA: {}mo",
+  "KÜHLUNG": "COOLING",
+  "NOC-RADIUS": "NOC RADIUS",
+  "{} [{} schließen] · hell=Trasse · dunkel=Nachbar-IT · □=IT ohne Klimaplatte": "{} [{} close] · light=line · dark=neighbor IT · □=IT without cooling plate",
+  "{} [{} schließen] · hell=Trasse · dunkel=Nachbar-IT · □=IT ohne Stromtrasse": "{} [{} close] · light=line · dark=neighbor IT · □=IT without power line",
+  "{} [{} schließen] · hell=Trasse · dunkel=Nachbar-IT · rot=tot": "{} [{} close] · light=line · dark=neighbor IT · red=dead",
+  "Kühlung kann via Nachbar-IT kommen; □ markiert IT-Kacheln ohne eigene Klimaplatte.": "Cooling can come via neighboring IT; □ marks IT tiles without their own cooling plate.",
+  "Strom kann via Nachbar-IT kommen; □ markiert IT-Kacheln ohne eigene Stromtrasse.": "Power can come via neighboring IT; □ marks IT tiles without their own power line.",
+  "Erweiterte Zone wie SimCity: Nachbar-IT übernimmt Versorgung.": "Extended zone like SimCity: neighboring IT takes over supply.",
+  "🔀 MMR · XC-Radius: {}": "🔀 MMR · XC radius: {}",
+  "{} {} · {}×{} Kacheln": "{} {} · {}×{} tiles",
+  "{} kW / {} kW Last": "{} kW / {} kW load",
+  "kein Strom": "no power",
+  "NOC Radius {}": "NOC radius {}",
+  "🔨 Abriss": "🔨 Demolish",
+  "· zu teuer": "· too expensive",
+  "🛡 NOC-Cyberteam entsenden": "🛡 Dispatch NOC cyber team",
+  "🚒 NOC-Techniker fürs Löschen senden": "🚒 Send NOC technician to extinguish",
+  "🔧 Techniker schicken": "🔧 Send technician",
+  "🚒 Feuerwehr-Löschtrupp senden ({})": "🚒 Send fire brigade crew ({})",
+  "🔧 Wartung beauftragen": "🔧 Order maintenance",
+  "⚡ Überstunden ({})": "⚡ Overtime ({})",
+  "🔌 XC-Port aktivieren ({})": "🔌 Activate XC port ({})",
+  "🔌 XC-Port trennen": "🔌 Disconnect XC port",
+  "(Cooldown {} Mo)": "(Cooldown {} mo)",
+  "⛽ Techniker zum Auftanken schicken{}": "⛽ Send technician to refuel{}",
+  "🧪 Tank auf 10% (Debug)": "🧪 Tank to 10% (Debug)",
+  "🧪 Tank auf 0% (Debug)": "🧪 Tank to 0% (Debug)",
+  "Kein geeignetes Gebäude für Großfeuer-Test gefunden": "No suitable building found for large fire test",
+  "🔥🔥 GROSSFEUER (DEBUG)": "🔥🔥 LARGE FIRE (DEBUG)",
+  "🔥🔥 Großfeuer-Test: {} Gebäude entzündet ({}/{} Kacheln Feuer)": "🔥🔥 Large fire test: {} buildings ignited ({}/{} tiles on fire)",
+  "Kein geeignetes Gebäude für MEGA FEUER gefunden": "No suitable building found for MEGA FIRE",
+  "🔥🔥🔥 MEGA FEUER (DEBUG)": "🔥🔥🔥 MEGA FIRE (DEBUG)",
+  "🔥🔥🔥 MEGA FEUER: {} Gebäude entzündet ({} Kacheln Feuer)": "🔥🔥🔥 MEGA FIRE: {} buildings ignited ({} tiles on fire)",
+  "🧪 Event-Sim ({} Checks, ohne Seiteneffekte):": "🧪 Event sim ({} checks, no side effects):",
+  "· ⏳ Global-Cooldown blockiert: {}": "· ⏳ Blocked by global cooldown: {}",
+  "∅ Chance verfehlt: {} · ∅ keine Kandidaten: {}": "∅ Chance missed: {} · ∅ no candidates: {}",
+  "Eligible jetzt: {}": "Eligible now: {}",
+  "🧪 Versorgungstest läuft bereits": "🧪 Supply test already running",
+  "🧪 Versorgungstest: kein geeignetes IT-Objekt gefunden": "🧪 Supply test: no suitable IT object found",
+  "🧪 Versorgungstest startet bei {}": "🧪 Supply test starting at {}",
+  "🧪 Basis: Strom {} · Kühlung {}": "🧪 Base: power {} · cooling {}",
+  "✅ Stromtest: Trennung erkannt": "✅ Power test: disconnection detected",
+  "⚠ Stromtest: keine erkennbare Änderung": "⚠ Power test: no detectable change",
+  "⚠ Stromtest übersprungen: keine Stromtrasse in Objekt-Nähe gefunden": "⚠ Power test skipped: no power line found near object",
+  "✅ Stromtest: Wiederherstellung OK": "✅ Power test: restore OK",
+  "⚠ Stromtest: Wiederherstellung unklar": "⚠ Power test: restore unclear",
+  "✅ Kühltest: Trennung erkannt": "✅ Cooling test: disconnection detected",
+  "⚠ Kühltest: keine erkennbare Änderung": "⚠ Cooling test: no detectable change",
+  "⚠ Kühltest übersprungen: keine Klimatrasse in Objekt-Nähe gefunden": "⚠ Cooling test skipped: no cooling line found near object",
+  "✅ Kühltest: Wiederherstellung OK": "✅ Cooling test: restore OK",
+  "⚠ Kühltest: Wiederherstellung unklar": "⚠ Cooling test: restore unclear",
+  "🧪 Versorgungstest abgeschlossen": "🧪 Supply test complete",
+  "🧪 Versorgungstest abgebrochen (Fehler)": "🧪 Supply test aborted (error)",
+  "aktiv": "active",
+  "aus": "off",
+  "🧭 Blocker-Hinweis {}": "🧭 Blocker hint {}",
+  "Kein Objekt unter dem Cursor": "No object under cursor",
+  "Kein Gebäude ausgewählt": "No building selected",
+  "Ursache: Kein aktiver Trafo vorhanden": "Cause: No active transformer",
+  "Nächster Schritt: Trafo bauen (⚡ Strom)": "Next step: Build transformer (⚡ Power)",
+  "Ursache: Strom durch Brandwand getrennt": "Cause: Power cut off by fire wall",
+  "Nächster Schritt: Stromtrasse bis zur Wand und hinter der Durchführung weiterführen": "Next step: Extend power line up to the wall and continue past the wall passage",
+  "Ursache: Keine aktive Stromtrasse am Objekt": "Cause: No active power line at object",
+  "Nächster Schritt: Stromtrasse vom Trafo bis zum Objekt legen": "Next step: Lay power line from transformer to object",
+  "Ursache: Stromnetz instabil/unterversorgt": "Cause: Power grid unstable/undersupplied",
+  "Nächster Schritt: Stromkapazität (Trafo/NEA/USV) erhöhen": "Next step: Increase power capacity (Transformer/generator/UPS)",
+  "Ursache: Keine aktive Kühlanlage mit Strom": "Cause: No active cooling unit with power",
+  "Nächster Schritt: CRAC/Water-CRAC/Kühlturm bauen und mit Strom versorgen": "Next step: Build CRAC/Water-CRAC/cooling tower and supply it with power",
+  "Ursache: Kühlung durch Brandwand getrennt": "Cause: Cooling cut off by fire wall",
+  "Nächster Schritt: Klimaplatte bis zur Wand und hinter der Durchführung weiterführen": "Next step: Extend cooling plate up to the wall and continue past the wall passage",
+  "Ursache: Keine aktive Klimaplatte am Objekt": "Cause: No active cooling plate at object",
+  "Nächster Schritt: Klimaplatte von der Kühlanlage zum Objekt legen": "Next step: Lay cooling plate from cooling unit to object",
+  "Ursache: Kühlkapazität aktuell zu niedrig": "Cause: Cooling capacity currently too low",
+  "Nächster Schritt: Kühlleistung erhöhen oder Last verteilen": "Next step: Increase cooling output or spread the load",
+  "beobachtet die Situation genau.": "is watching the situation closely.",
+  "meldet erste Bedenken wegen der Servicequalität.": "reports first concerns about service quality.",
+  "fragt nach dem aktuellen Status seiner Systeme.": "asks about the current status of their systems.",
+  "bittet um einen Statusbericht bis Ende des Monats.": "requests a status report by the end of the month.",
+  "droht mit Vertragskündigung wenn sich die Situation nicht bessert.": "threatens to cancel the contract if things don't improve.",
+  "ist sehr unzufrieden — bittet dringend um Maßnahmen.": "is very unhappy — urgently requests action.",
+  "hat bereits Alternativen geprüft.": "has already looked at alternatives.",
+  "erwartet sofortige Verbesserungen oder eskaliert intern.": "expects immediate improvements or will escalate internally.",
+  "meldet einen Ausfall und fordert sofortige Entstörung.": "reports an outage and demands an immediate fix.",
+  "hat den Vorfall intern eskaliert.": "has escalated the incident internally.",
+  "fragt nach der Root-Cause-Analyse.": "asks for the root cause analysis.",
+  "ist wegen des ungeplanten Ausfalls besorgt.": "is worried about the unplanned outage.",
+  "hat entschieden, den Vertrag nicht zu verlängern.": "has decided not to renew the contract.",
+  "zieht zum Wettbewerb um.": "is moving to a competitor.",
+  "bedankt sich, entscheidet sich aber für einen anderen Anbieter.": "thanks you, but is choosing another provider.",
+  "kündigt den Vertrag aufgrund mangelhafter Servicequalität.": "cancels the contract due to poor service quality.",
+  "Beschwerde": "Complaint",
+  "Warnung": "Warning",
+  "Kündigung": "Cancellation",
+  "Keine Meldungen": "No messages",
+  "Kundenmeldungen": "Customer reports",
+  "Neueste Meldung oben · direkte Kundenreaktionen bei SLA/Service-Problemen.": "Newest report on top · direct customer reactions to SLA/service issues.",
+  "📬 Kundenmeldungen": "📬 Customer reports",
+  "Zuordnung fehlt": "Assignment missing",
+  "Brand im Vertragsbereich": "Fire in contract area",
+  "Ausfall / Reparatur laeuft": "Outage / repair in progress",
+  "SLA unter Druck ({} Mo)": "SLA under pressure ({} mo)",
+  "Service stabil": "Service stable",
+  "🔺 Risiko hoch (SLA/Anforderungen)": "🔺 Risk high (SLA/requirements)",
+  "🔸 Risiko mittel": "🔸 Risk medium",
+  "🟢 Risiko niedrig": "🟢 Risk low",
+  "➡ Nächster Schritt: {}": "➡ Next step: {}",
+  "Brand aktiv bei {}": "Fire active at {}",
+  "Feuer bekämpfen (Löschanlage / Feuerwehr)": "Fight fire (fire suppression / fire brigade)",
+  "Versorgung fehlt": "Supply missing",
+  "IT gestört bei {}": "IT fault at {}",
+  "Defektes IT-Objekt prüfen (Rechtsklick)": "Check faulty IT object (right-click)",
+  "Löschradius fehlt ({})": "Suppression radius missing ({})",
+  "Löschanlage näher an kritische Objekte setzen": "Place fire suppression closer to critical objects",
+  "Rechts Angebote prüfen und passenden Vertrag annehmen": "Check offers on the right and accept a suitable contract",
+  "Kein Blocker": "No blocker",
+  "Weiter ausbauen oder neue Verträge annehmen": "Keep expanding or accept new contracts",
+  "⚡ Energie": "⚡ Energy",
+  "🛠 Betrieb": "🛠 Operations",
+  "🏙 Netz": "🏙 Grid",
+  "💸 Minus {}/Mo · größter Kostenblock: {}": "💸 Minus {}/mo · biggest cost block: {}",
+  "💡 Knappe Marge (+{}/Mo) · mehr Auslastung oder Kostenstruktur prüfen": "💡 Thin margin (+{}/mo) · raise utilization or review cost structure",
+  "✅ Wirtschaft stabil (+{}/Mo)": "✅ Economy stable (+{}/mo)",
+  "☁ Inert-Löschgas benötigt einen Brandabschnitt mit Brandwand in der Bauinsel.": "☁ Inert gas needs a fire zone with fire wall in the build island.",
+  "Zu wenig Kapital! Brauche {}": "Not enough capital! Need {}",
+  "{} {} aktiviert!": "{} {} activated!",
+  "{} Löschanlage aufgerüstet auf {} (Radius {})": "{} Fire suppression upgraded to {} (radius {})",
+  "Typ": "Type",
+  "Größe": "Size",
+  "Bauwert": "Build value",
+  "Rückerstattung": "Refund",
+  "Stromleistung": "Power output",
+  "Tankfüllung": "Tank level",
+  "Nachfüllen angefordert (NOC)": "Refill requested (NOC)",
+  "Refuel-Cooldown": "Refuel cooldown",
+  "{} Monat(e)": "{} month(s)",
+  "USV-Bridge": "UPS bridge",
+  "Strommodus": "Power mode",
+  "Aktiv": "Active",
+  "Netzanschluss": "Grid connection",
+  "Ja": "Yes",
+  "Nein": "No",
+  "USV-Status": "UPS status",
+  "Netzgebühr": "Grid fee",
+  "$1.500/Mo (laufend)": "$1,500/mo (ongoing)",
+  "Kühlleistung": "Cooling output",
+  "Stromverbrauch (Mieter)": "Power draw (tenant)",
+  "(laut Vertrag)": "(per contract)",
+  "Kühlbedarf (Mieter)": "Cooling demand (tenant)",
+  "Mieteinnahme": "Rental income",
+  "{}/Mo (Vertrag)": "{}/mo (contract)",
+  "Basis-Mietertrag": "Base rental income",
+  "{}/Mo": "{}/mo",
+  "UF Strom": "UF power",
+  "✓ verbunden": "✓ connected",
+  "✗ FEHLT – Stromtrasse verlegen!": "✗ MISSING – lay power line!",
+  "UF Kühlung": "UF cooling",
+  "✗ FEHLT – Klimaplatten verlegen!": "✗ MISSING – lay cooling plates!",
+  "Diagnose": "Diagnosis",
+  "Empfehlung": "Recommendation",
+  "Hinweis": "Note",
+  "🧱 Brandwand-Übergang unvollständig: Trasse/Klimaplatte lückenlos bis zur Wand und hinter der Durchführung weiterführen (auch unter Rack/Cage möglich).": "🧱 Fire wall crossing incomplete: extend line/cooling plate without gaps up to the wall and continue past the wall passage (also possible under rack/cage).",
+  "Kühlbonus": "Cooling bonus",
+  "✓ High-Airflow aktiv (−{}% Überhitzungsrisiko)": "✓ High airflow active (−{}% overheating risk)",
+  "◦ High-Airflow-Zone (aktiv bei vorhandener Kühlung)": "◦ High-airflow zone (active when cooling is present)",
+  "Konnektivität": "Connectivity",
+  "Radius {} · {} Racks in Reichweite": "Radius {} · {} racks in range",
+  "Cyberabwehr": "Cyber defense",
+  "Cyberstatus": "Cyber status",
+  "Mieter": "Tenant",
+  "{} ({} Mo)": "{} ({} mo)",
+  "Lastpfad": "Load path",
+  "Frei, bereit zur Vermietung": "Free, ready to rent",
+  "Nicht vermietbar (UF fehlt)": "Not rentable (UF missing)",
+  "Inert-Löschgas-Status": "Inert gas status",
+  "✗ Inaktiv – kein Brandabschnitt (Brandwand fehlt)": "✗ Inactive – no fire zone (fire wall missing)",
+  "Brandabschnitt": "Fire zone",
+  "Bauinsel": "Build island",
+  "Löschradius": "Suppression radius",
+  "✓ im aktiven Bereich": "✓ in active area",
+  "✗ keine aktive Löschanlage in Reichweite": "✗ no active fire suppression in range",
+  "ÜBERHITZUNG": "OVERHEATING",
+  "Brandstärke": "Fire intensity",
+  "Abriss": "Demolish",
+  "🔥 Erst löschen!": "🔥 Extinguish first!",
+  "SLA-Frist": "SLA deadline",
+  "{} Monat(e) bis Kündigung": "{} month(s) until cancellation",
+  "Reparatur": "Repair",
+  "Überstunden": "Overtime",
+  "⚡ {} — 3× schneller": "⚡ {} — 3× faster",
+  "⚡ Aktiv — beschleunigte Reparatur": "⚡ Active — accelerated repair",
+  "Neu / gerade gewartet": "New / just serviced",
+  "{} Mo — OK (fällig bei {} Mo)": "{} mo — OK (due at {} mo)",
+  "{} Mo — ⚠ bald fällig (Schwelle: {} Mo)": "{} mo — ⚠ due soon (threshold: {} mo)",
+  "{} Mo — 🔴 überfällig! (seit {} Mo)": "{} mo — 🔴 overdue! (since {} mo)",
+  "Wartung": "Maintenance",
+  "Modus": "Mode",
+  "Nur Verlängerungen": "Renewals only",
+  "Alles auto": "Full auto",
+  "Keine automatischen Aktionen.": "No automatic actions.",
+  "Verlängerungsangebote werden automatisch angenommen (wenn Zufriedenheit ≥ 40%).": "Renewal offers are accepted automatically (if satisfaction ≥ 40%).",
+  "Verlängerungen + neue Angebote werden automatisch angenommen (wenn Kapazität verfügbar).": "Renewals + new offers are accepted automatically (if capacity is available).",
+  "⚠ Strom": "⚠ Power",
+  "Sales Office braucht Strom für Automatik!": "Sales Office needs power for automation!",
+  "Stufe": "Tier",
+  "{} Kacheln": "{} tiles",
+  "Wirkung": "Effect",
+  "Upgrade auf": "Upgrade to",
+  "(aus nächstem NOC)": "(from nearest NOC)",
+  "🔧 Wartung beauftragen{}": "🔧 Order maintenance{}",
+  "⚠ Kein NOC gebaut": "⚠ No NOC built",
+  "🛡 NOC-Cyberteam zu diesem Angriff senden": "🛡 Send NOC cyber team to this attack",
+  "XC-Port": "XC port",
+  "🔌 Aktiv — Premium-Verträge verfügbar": "🔌 Active — premium contracts available",
+  "🔌 XC-Vertrag aktiv — erst Vertrag beenden": "🔌 XC contract active — end contract first",
+  "🔌 MMR außer Reichweite — Rack näher an MMR bauen": "🔌 MMR out of range — build rack closer to MMR",
+  "Erledigt": "Done",
+  "Belohnung": "Reward",
+  "Abgeschlossen": "Completed",
+  "🎯 Fortschritt": "🎯 Progress",
+  "Keine Ziele": "No goals",
+  "Keine mittleren Ziele": "No medium goals",
+  "Keine Kampagne": "No campaign",
+  "Kleine Ziele {}/{} · Mittlere Ziele {}/{} · Kampagne {}/{}": "Small goals {}/{} · Medium goals {}/{} · Campaign {}/{}",
+  "Kleine Ziele": "Small goals",
+  "Mittlere Ziele": "Medium goals",
+  "Kampagne": "Campaign",
+  "🏷 Datacenter heißt jetzt: {}": "🏷 Data center is now called: {}",
+  "🏷 Datacenter-Name unverändert: {}": "🏷 Data center name unchanged: {}",
+  "🏷 Datacenter umbenennen": "🏷 Rename data center",
+  "z. B. North-IX DC": "e.g. North-IX DC",
+  "Gib deinem Datacenter einen Namen (max. 28 Zeichen).": "Give your data center a name (max. 28 characters).",
+  "💾 Übernehmen": "💾 Apply",
+  "an": "on",
+  "🛠 Entwickler-Optionen": "🛠 Developer options",
+  "Werkzeuge für Debug, Analyse und Import/Export. Für normales Spielen nicht nötig.": "Tools for debugging, analysis and import/export. Not needed for normal play.",
+  "📋 State-Dump kopieren": "📋 Copy state dump",
+  "🧪 JSON laden": "🧪 Load JSON",
+  "📊 Perf-Overlay {}": "📊 Perf overlay {}",
+  "🧪 NOC-Tech-Overlay {}": "🧪 NOC tech overlay {}",
+  "· wirkt sofort auf NOC-Löschung": "· applies instantly to NOC extinguishing",
+  "Manuell priorisiert": "Manually prioritized",
+  "Kritische Energieanlage Multiplikator": "Critical energy unit multiplier",
+  "Defaultwerte laden": "Load default values",
+  "Dev-Shortcuts: F6 2.5D · F7 Perf · F8 NOC-Tech-Overlay · F9 Debugmenü · F10 Messmodus · F11/Shift+F11 Cache · F12 SpriteCache · Strg+Shift+D Dump": "Dev shortcuts: F6 2.5D · F7 Perf · F8 NOC tech overlay · F9 Debug menu · F10 Measure mode · F11/Shift+F11 Cache · F12 SpriteCache · Ctrl+Shift+D Dump",
+  "+ {} aufnehmen": "+ Borrow {}",
+  "Bereits Kredit aktiv": "Loan already active",
+  "Kreditpaket:": "Loan package:",
+  "Max. offene Kredite:": "Max. open loans:",
+  "Zins:": "Interest:",
+  "{}% (fix)": "{}% (fixed)",
+  "Rueckzahlung je Paket:": "Repayment per package:",
+  "Offene Kredite:": "Open loans:",
+  "Restschuld gesamt:": "Total remaining debt:",
+  "Kapital:": "Capital:",
+  "Kredit ist sofort verfuegbar. Zins wird einmalig bei Rueckzahlung berechnet.": "Loan is available immediately. Interest is charged once on repayment.",
+  "{}1 Kredit tilgen ({})": "{}Repay 1 loan ({})",
+  "🏦 Maximal {} Kredit gleichzeitig erlaubt": "🏦 Max. {} loan allowed at a time",
+  "🏦 Kredit aufgenommen: +{} · Rueckzahlung {}": "🏦 Loan taken: +{} · repayment {}",
+  "Keine offenen Kredite": "No open loans",
+  "Kreditrueckzahlung": "Loan repayment",
+  "🏦 {} Kredit{} getilgt · −{}": "🏦 {} loan{} repaid · −{}",
+  "ℹ Intro wird beim Start angezeigt": "ℹ Intro will be shown at startup",
+  "ℹ Intro-Autostart deaktiviert": "ℹ Intro autostart disabled",
+  "💡 Einsteiger-Hinweise aktiv": "💡 Beginner hints on",
+  "💡 Einsteiger-Hinweise aus": "💡 Beginner hints off",
+  "🛡 Kids: Cyberangriffe aus": "🛡 Kids: cyberattacks off",
+  "💻 Kids: Cyberangriffe an": "💻 Kids: cyberattacks on",
+  "🛠 Kids: Wartungs-Ausfälle aus": "🛠 Kids: maintenance failures off",
+  "🛠 Kids: Wartungs-Ausfälle an": "🛠 Kids: maintenance failures on",
+  "🎉 Kids-Momente an": "🎉 Kids moments on",
+  "🎉 Kids-Momente aus": "🎉 Kids moments off",
+  "🌟 Kids-Mission: {} · +{}": "🌟 Kids mission: {} · +{}",
+  "Baumeister: 12 UF-Kacheln": "Master builder: 12 UF tiles",
+  "Strom steht": "Power is up",
+  "Kühlung aktiv": "Cooling active",
+  "NOC gebaut": "NOC built",
+  "MMR gebaut": "MMR built",
+  "Erster Kunde": "First customer",
+  "Drei Kunden": "Three customers",
+  "🎓 Intro abgeschlossen: Bitte „Neues Spiel jetzt starten“ wählen.": "🎓 Intro complete: please choose “Start new game now”.",
+  "Hellgrau": "Light gray",
+  "Grau": "Gray",
+  "Blau": "Blue",
+  "Grün": "Green",
+  "Kachel": "Tile",
+  "Bodenfarbe": "Floor color",
+  "Aktiv verbunden": "Actively connected",
+  "Verlegt, aber ohne Versorgung": "Laid, but without supply",
+  "Durchführung": "Wall passage",
+  "Kachel-Info": "Tile info",
+  "🎓 Intro läuft: Schwierigkeit bleibt vorübergehend auf Kids.": "🎓 Intro running: difficulty temporarily stays on Kids.",
+  "· entspannt / Einsteiger": "· relaxed / beginner",
+  "🎚 Schwierigkeit: {} (SLA {} Mo · Event x{}){}": "🎚 Difficulty: {} (SLA {} mo · Event x{}){}",
+  "🧹 Nachrichten-Log geleert": "🧹 Message log cleared",
+  "Zu Position springen": "Jump to position",
+  "✉ Nachrichten": "✉ Messages",
+  "Noch keine Nachrichten": "No messages yet",
+  "Neueste Meldung oben · Meldungen mit Koordinaten zeigen den Ort auf der Karte.": "Newest message on top · messages with coordinates show the location on the map.",
+  "Log leeren": "Clear log",
+  "🚨 {} (DRINGEND)": "🚨 {} (URGENT)",
+  "🚨 Notfall-Anfrage: {} · {}/Mo · läuft in 1 Mo ab!": "🚨 Emergency request: {} · {}/mo · expires in 1 mo!",
+  "⚡ Strommarktkrise: Preis +{}% für {} Monat(e) — effiziente Anlagen leiden weniger.": "⚡ Power market crisis: price +{}% for {} month(s) — efficient facilities suffer less.",
+  "⚡ Strompreis steigt (+{}%)": "⚡ Power price rising (+{}%)",
+  "🌡 Hitzewelle: Kühlkosten steigen für {} Monat(e) — gute PUE federt das ab.": "🌡 Heat wave: cooling costs rise for {} month(s) — good PUE softens the blow.",
+  "🌡 Hitzewelle — Energiekosten steigen": "🌡 Heat wave — energy costs rising",
+  "🚨 Notfall-Anfrage eingetroffen!": "🚨 Emergency request received!",
+  "📰 Großkunde prüft euren Standort — freie Kapazität wirkt positiv.": "📰 Major customer is evaluating your site — free capacity makes a good impression.",
+  "📰 Standort im Fokus": "📰 Site in the spotlight",
+  "🌱 PUE-Bonus! Effizienz {} — +{}": "🌱 PUE bonus! Efficiency {} — +{}",
+  "🌱 PUE-Bonus +{}": "🌱 PUE bonus +{}",
+  "🔧 Wartungsrabatt gutgeschrieben: +{}": "🔧 Maintenance discount credited: +{}",
+  "🔧 Rabatt +{}": "🔧 Discount +{}",
+  "📋 Sales Office: {} automatisch angenommen": "📋 Sales Office: {} accepted automatically",
+  "Milde Temperaturen, normale Stromkosten.": "Mild temperatures, normal power costs.",
+  "40 % weniger Kühlkosten, 15 % teurerer Strom.": "40% lower cooling costs, 15% more expensive power.",
+  "25 % günstigerer Strom, doppelte Kühlkosten.": "25 % cheaper power, double cooling costs.",
+  "Wärmerückgewinnung": "Heat recovery",
+  "Senkt die Kühlkosten für den gesamten Standort um 25 %.": "Cuts cooling costs for the whole site by 25 %.",
+  "Glasfaser": "Fiber optics",
+  "Erhöht den Abstand zwischen zwei Racks im Lastpfad von 3 auf 5 Felder.": "Raises the max distance between two racks in a load path from 3 to 5 tiles.",
+  "Speicherpuffer": "Storage buffer",
+  "Ein zusätzlicher Reservemonat pro Rechenauftrag bei Störungen.": "One extra reserve month per compute job during faults.",
+  "Senkt den Stromverbrauch im Lastpfad um 2 kW pro Rack.": "Cuts power draw in the load path by 2 kW per rack.",
+  "Senkt die Stromkosten am gesamten Standort um 10 %.": "Cuts power costs across the whole site by 10 %.",
+  "Kompression": "Compression",
+  "Erhöht die Prämie für neue Lastpfade um 25 %.": "Raises the bonus for new load paths by 25 %.",
+  "Standort in Betrieb": "Site operational",
+  "Du hast deinen ersten Kunden versorgt. Dein Rechenzentrum bleibt erhalten. Ab jetzt laufen reguläre Ereignisse im Kids-Modus.": "You've supplied your first customer. Your data center stays as it is. From now on, regular events run in Kids mode.",
+  "Lastpfade entdecken": "Discover load paths",
+  "Forschungsdaten": "Research data",
+  "Wettermodell": "Weather model",
+  "Filmrendering": "Film rendering",
+  "Kartografie": "Cartography",
+  "Genomarchiv": "Genome archive",
+  "Lichtsimulation": "Light simulation",
+  "Klimaprognose": "Climate forecast",
+  "Es läuft bereits ein Auftrag.": "A job is already running.",
+  "Wähle {} freie Racks.": "Select {} free racks.",
+  "Jedes Rack nur einmal auswählen.": "Select each rack only once.",
+  "Wähle ein freies, versorgtes Rack.": "Select a free, supplied rack.",
+  "Maximal {} Felder pro Verbindung.": "Max {} tiles per link.",
+  "Stromreserve zu klein.": "Power reserve too small.",
+  "Kühlreserve zu klein.": "Cooling reserve too small.",
+  "Kein kompletter Pfad gefunden. Ergänze Racks in Reichweite.": "No complete path found. Add racks within range.",
+  "{} läuft · {} Mo.": "{} running · {} mo.",
+  "{} fertig · +{} und {} Forschungspunkt{}": "{} done · +{} and {} research point{}",
+  "Institut": "Institute",
+  "{} Institut": "{} Institute",
+  "Folgeauftrag im Posteingang ·": "Follow-up job in inbox ·",
+  "Folgeauftrag im Posteingang · {}": "Follow-up job in inbox · {}",
+  "Racks für 18 Monate": "racks for 18 months",
+  "Folgeauftrag im Posteingang · {} Racks für 18 Monate": "Follow-up job in inbox · {} racks for 18 months",
+  "Lastpfad abgebrochen. Die Reserve ist aufgebraucht.": "Load path aborted. The reserve is used up.",
+  "Lastpfad unterbrochen. Bis zum Monatsende Versorgung wiederherstellen.": "Load path interrupted. Restore supply by month end.",
+  "Liquidität negativ · {} Monate bis zur Insolvenz. Bank oder Rückbau nutzen.": "Negative cash · {} months until bankruptcy. Use the bank or demolish.",
+  "Objekte": "objects",
+  "{} fps · {} Objekte": "{} fps · {} objects",
+  "Strom": "Power",
+  "Kühlung": "Cooling",
+  "Brandschutz": "Fire safety",
+  "Schnellzugriff": "Quick access",
+  "Bau & IT": "Build & IT",
+  "Stromversorgung": "Power supply",
+  "Betrieb": "Operations",
+  "Ziehe eine Fläche auf dem Gelände auf. Neue Geräte brauchen Doppelboden.": "Drag out an area on the lot. New equipment needs raised floor.",
+  "Vermietbare Server · 3 kW und 0,6 T pro belegtem Rack. Braucht Strom und Kühlung.": "Rentable servers · 3 kW and 0.6 T per occupied rack. Needs power and cooling.",
+  "Ziehe eine Trasse vom Trafo zu den Geräten. Auch unter Gebäuden möglich.": "Drag a line from the transformer to the equipment. Also works under buildings.",
+  "Verlege Klimaplatten zwischen Kühlanlage und Racks. Auch unter Gebäuden möglich.": "Lay cooling plates between the cooling unit and racks. Also works under buildings.",
+  "200 kW Netzanschluss. 1.200 $ Netzgebühr pro Monat, anfangs halbiert.": "200 kW grid connection. 1,200 $ grid fee per month, halved at first.",
+  "Liefert 300 kW bei Netzausfall nach der Startphase. Tankfüllung beachten.": "Delivers 300 kW during grid outages after startup. Watch the fuel level.",
+  "Überbrückt mit 120 kW die Startzeit der Notstromaggregate.": "Bridges the generator startup time with 120 kW.",
+  "Überbrückt mit 40 kW die Startzeit der Notstromaggregate.": "Bridges the generator startup time with 40 kW.",
+  "15 T Kühlung, 8 kW Strombedarf. Mit dem Trafo verbinden.": "15 T cooling, 8 kW power draw. Connect to the transformer.",
+  "40 T Kühlung für 18 kW.": "40 T cooling for 18 kW.",
+  "80 T Kühlung für 25 kW.": "80 T cooling for 25 kW.",
+  "Netzwerkknoten für Cross-Connect (XC), Radius 8. Braucht Strom.": "Network node for cross-connect (XC), radius 8. Needs power.",
+  "Leitstelle für Wartung und Störungen, Radius 11. Stellt vier Techniker.": "Control center for maintenance and faults, radius 11. Provides four technicians.",
+  "Ziehe über freie IT-Geräte in Reichweite eines aktiven MMR. Ab $1.500 je Port.": "Drag over free IT equipment within range of an active MMR. From $1,500 per port.",
+  "Einzelne Geräte anklicken oder Fläche ziehen. Belegte Racks sind geschützt.": "Click single devices or drag an area. Occupied racks are protected.",
+  "Trennt Brandabschnitte. Leitungen benötigen eine kostenpflichtige Durchführung.": "Separates fire zones. Lines need a paid wall passage.",
+  "Verlängert Verträge oder nimmt passende Aufträge automatisch an. Im Gebäude einstellen.": "Renews contracts or auto-accepts matching jobs. Configure in the building.",
+  "Schützt Geräte vor Feuer. Stufe und Einsatzradius beachten.": "Protects equipment from fire. Mind tier and coverage radius.",
+  "Abgeschlossene Fläche für große Kunden. Strom und Kühlbedarf hängen vom Auftrag ab.": "Enclosed area for large customers. Power and cooling needs depend on the job.",
+  "CRAC-Kühlung": "CRAC cooling",
+  "Notstrom": "Backup power",
+  "Leitstelle": "Control center",
+  "XC-Ports": "XC ports",
+  "Schwungrad": "Flywheel",
+  "Vertriebsbüro": "Sales office",
+  "Kapital": "Capital",
+  "Pause · Leertaste": "Pause · Space",
+  "Normal · 30 s pro Monat": "Normal · 30 s per month",
+  "Turbo · 3 s pro Monat": "Turbo · 3 s per month",
+  "Spielstände": "Saves",
+  "Ton an oder aus": "Sound on or off",
+  "Spielmenü": "Game menu",
+  "Baukatalog einklappen": "Collapse build catalog",
+  "Verträge einklappen": "Collapse contracts",
+  "Verträge": "Contracts",
+  "Auswählen · Esc": "Select · Esc",
+  "Abriss · 2": "Demolish · 2",
+  "Verkleinern": "Zoom out",
+  "Kamera zurücksetzen": "Reset camera",
+  "Vergrößern": "Zoom in",
+  "Zentrieren · Pos1": "Center · Home",
+  "Finanzen": "Finances",
+  "Ziele": "Goals",
+  "Meldungen": "Messages",
+  "Hilfe": "Help",
+  "Optionen": "Options",
+  "{}Bauen": "{}Build",
+  "{}Verträge": "{}Contracts",
+  "{}Forschung": "{}Research",
+  "Folge zuerst der aktuellen Lektion.": "Follow the current lesson first.",
+  "{} / Mo.": "{} / mo.",
+  "belegt": "occupied",
+  "Die Zeit startet mit dem ersten Auftrag, Bau oder Klick auf Play.": "Time starts with your first job, build or click on Play.",
+  "Stufe {}": "Tier {}",
+  "Grundriss": "Floor plan",
+  "Isometrie": "Isometric",
+  "Fläche erweitern": "Expand area",
+  "Maximale Fläche": "Maximum area",
+  "Insolvenz": "Bankruptcy",
+  "Cyberangriff": "Cyberattack",
+  "Cyberangriff {}": "Cyberattack {}",
+  "Cyberangriff {} %": "Cyberattack {} %",
+  "Netzausfall": "Grid outage",
+  "Störung": "Fault",
+  "{} Störung": "{} fault",
+  "{} Störung{}": "{} fault{}",
+  "Insolvenzrisiko": "Bankruptcy risk",
+  "Hitzewelle": "Heat wave",
+  "Hoher Strompreis": "High power price",
+  "Systeme stabil": "Systems stable",
+  "Neue Kunden": "New customers",
+  "Nimm eine Kundenanfrage an.": "Accept a customer request.",
+  "Vertrag abschließen": "Sign contract",
+  "Lektion": "Lesson",
+  "Lektion {}": "Lesson {}",
+  "Lektion {} / 10": "Lesson {} / 10",
+  "Anleitung": "Guide",
+  "Erste Schritte": "First steps",
+  "Freie Rechenzeit": "Free compute time",
+  "Schließe deinen ersten Lastpfad ab.": "Complete your first load path.",
+  "1 Forschungspunkt": "1 research point",
+  "Erste Forschung": "First research",
+  "Investiere deinen Forschungspunkt.": "Invest your research point.",
+  "Zum Labor": "To the lab",
+  "Standort gemeistert": "Site mastered",
+  "Standortziel": "Site goal",
+  "{} / {} Lastpfade · {} Gewinn pro Monat": "{} / {} load paths · {} profit per month",
+  "Alle Ziele": "All goals",
+  "{} Nächstes Ziel {}": "{} Next goal {}",
+  "Mo. übrig ·": "mo. left ·",
+  "{} Mo. übrig ·": "{} mo. left ·",
+  "{} Mo. übrig · {}": "{} mo. left · {}",
+  "Versorgung prüfen": "Check supply",
+  "Freie Racks nutzen": "Use free racks",
+  "Prämie": "Bonus",
+  "Prämie {}": "Bonus {}",
+  "Vorschlag": "Suggestion",
+  "Farbe zeigt Versorgung oder Abdeckung": "Color shows supply or coverage",
+  "Fortsetzen": "Resume",
+  "Brandabschnitte prüfen": "Check fire zones",
+  "XC-Ports fehlen": "XC ports missing",
+  "Mo.": "mo.",
+  "{} {} · {} Mo.": "{} {} · {} mo.",
+  "{} Mo.": "{} mo.",
+  "Angebot gültig": "Offer valid",
+  "Anzeigen": "View",
+  "Verwalten": "Manage",
+  "Verlängern": "Renew",
+  "Annehmen": "Accept",
+  "Ablehnen": "Decline",
+  "/ Mo.": "/ mo.",
+  "Anfragen": "Requests",
+  "Sortiert nach {} ↕": "Sorted by {} ↕",
+  "Noch keine Kunden.": "No customers yet.",
+  "Für Anfragen Spiel fortsetzen.": "Resume the game for requests.",
+  "Neue Anfragen treffen bald ein.": "New requests arrive soon.",
+  "Brand": "Fire",
+  "XC-Port erforderlich.": "XC port required.",
+  "Zwei getrennte Brandabschnitte erforderlich.": "Two separate fire zones required.",
+  "Zufriedenheit {}": "Satisfaction {}",
+  "Zufriedenheit {} %": "Satisfaction {} %",
+  "Verlängerung": "Renewal",
+  "Zusatzlast": "Extra load",
+  "Zusatzlast {}": "Extra load {}",
+  "Zusatzlast {} kW /": "Extra load {} kW /",
+  "Zusatzlast {} kW / {}": "Extra load {} kW / {}",
+  "Zusatzlast {} kW / {} T": "Extra load {} kW / {} T",
+  "Keine gemeldeten Probleme.": "No reported problems.",
+  "Auf Karte zeigen": "Show on map",
+  "Auto-Verlängerung {}": "Auto-renewal {}",
+  "{}. Prüfe auch die Versorgung.": "{}. Check the supply too.",
+  "{} / Monat": "{} / month",
+  "{} × {} · {} Monate · {} · {}": "{} × {} · {} months · {} · {}",
+  "Alle Verbindungen stabil.": "All links stable.",
+  "Versorgung gestört. Prüfe Strom, Kühlung und Geräte.": "Supply disrupted. Check power, cooling and equipment.",
+  "{} Racks · {} Monate verbleiben · {} Reservemonate": "{} racks · {} months left · {} reserve months",
+  "Pfad ansehen": "View path",
+  "{} Racks · {} Mo.": "{} racks · {} mo.",
+  "+{} Forschungspunkt{}": "+{} research point{}",
+  "Pfad legen {}": "Lay path {}",
+  "zwei Reservemonate": "two reserve months",
+  "einen Reservemonat": "one reserve month",
+  "Verbinde freie Racks für einen Rechenauftrag. Nach jedem dritten Abschluss erhältst du ein Mietangebot. Jeder Sprung darf bis zu {} Felder weit sein. Direkte Nachbarn bringen je 8 % extra.": "Link free racks for a compute job. After every third completion you get a rental offer. Each hop can span up to {} tiles. Direct neighbors add 8 % each.",
+  "Racks sind bis zum Abschluss reserviert. Strom und Kühlung werden monatlich abgerechnet. Bei Störungen hast du {}.": "Racks stay reserved until completion. Power and cooling are billed monthly. During faults you have {}.",
+  "Forschung": "Research",
+  "✓ Aktiv": "✓ Active",
+  "Erforschen · 1 Pkt.": "Research · 1 pt.",
+  "{} Punkte verfügbar · Schließe Lastpfade ab, um Forschungspunkte zu verdienen. Jedes Projekt kostet einen Punkt.": "{} points available · Complete load paths to earn research points. Each project costs one point.",
+  "Die Leistungsziele sind erreicht. Du kannst im freien Betrieb weiterspielen oder einen weiteren Standort aufbauen.": "You've hit the performance goals. Keep playing in free mode or build another site.",
+  "Drei Monate mit negativem Kapital. Der letzte Autosave bleibt verfügbar.": "Three months with negative capital. The last autosave is still available.",
+  "Weiterspielen": "Keep playing",
+  "Letzten Monat laden": "Load last month",
+  "Neuer Standort": "New site",
+  "Betriebsstatus": "Operations status",
+  "Netzausfall · {} s · {}": "Grid outage · {} s · {}",
+  "Cyberangriff auf MMR · {} %": "Cyberattack on MMR · {} %",
+  "Abwehr öffnen": "Open defense",
+  "Notfallteam · {}": "Emergency team · {}",
+  "Hitzewelle · {} Mo.": "Heat wave · {} mo.",
+  "Strompreis × {} für {} Mo.": "Power price × {} for {} mo.",
+  "Defekt": "Broken",
+  "Überhitzt": "Overheated",
+  "Zerstört": "Destroyed",
+  "Keine Gerätestörungen.": "No equipment faults.",
+  "Qualität {} · {} / 100": "Quality {} · {} / 100",
+  "Gesamtstufe {} / 10 · bis zu {} Anfragen · regulär alle {} s": "Overall tier {} / 10 · up to {} requests · normally every {} s",
+  "Strom {} % · Kühlung {} % · PUE {} · Zuverlässigkeit {} Mo.": "Power {} % · Cooling {} % · PUE {} · Reliability {} mo.",
+  "{} × {} → {} × {} Felder": "{} × {} → {} × {} tiles",
+  "Kaufen · {}": "Buy · {}",
+  "{} / {} Lastpfade abgeschlossen": "{} / {} load paths completed",
+  "Gewinn im letzten Monat": "Profit last month",
+  "{} Gewinn im letzten Monat": "{} profit last month",
+  "Notstromaggregat und USV bereit": "Generator and UPS ready",
+  "3 Monate mit Kunden, Stromreserve, NOC und Löschschutz": "3 months with customers, power reserve, NOC and fire protection",
+  "Standortziele": "Site goals",
+  "{} Erfülle alle vier Ziele bei einem Monatsabschluss.": "{} Meet all four goals at a month close.",
+  "Weitere Ziele & Kampagne": "More goals & campaign",
+  "Monat −{} · {}": "Month −{} · {}",
+  "Instandhaltung": "Upkeep",
+  "Netzanschluss & XC": "Grid connection & XC",
+  "Ergebnis": "Net result",
+  "Prognose für den laufenden Monat": "Forecast for the current month",
+  "Prämien, Baukosten und Einmalzahlungen sind separat. Drei negative Kontostände in Folge führen im Standardmodus zur Insolvenz.": "Bonuses, build costs and one-off payments are separate. Three negative balances in a row lead to bankruptcy in Standard mode.",
+  "Letzter Monatsbericht": "Last monthly report",
+  "Neues Spiel": "New game",
+  "Umbenennen": "Rename",
+  "Spielhilfe": "Help",
+  "Entwickler": "Developer",
+  "Originalspiel von Joerg Kost & Erik Kost · Campus Edition": "Original game by Joerg Kost & Erik Kost · Campus Edition",
+  "Ein Neustart beendet die laufende Runde. Manuelle Spielstände bleiben erhalten.": "Restarting ends the current round. Manual saves are kept.",
+  "Leeres Grundstück": "Empty lot",
+  "Ausgestatteter Campus": "Equipped campus",
+  "Geführtes Tutorial": "Guided tutorial",
+  "Regeln": "Rules",
+  "Standard · $2 Mio.": "Standard · $2M",
+  "Kids · $3 Mio.": "Kids · $3M",
+  "Im Tutorial spielst du ohne Störungen mit $4 Mio. Auf einem ausgestatteten Campus ist die Technik bereits bezahlt.": "In the tutorial you play without faults with $4M. On an equipped campus the tech is already paid for.",
+  "Neu starten": "Restart",
+  "Speicherzugriff fehlt": "No storage access",
+  "Bitte erlaube die lokale Speicherung im Browser.": "Please allow local storage in your browser.",
+  "Effekte": "Effects",
+  "Musik": "Music",
+  "Umgebung": "Ambience",
+  "Ton aus": "Sound off",
+  "Ton an": "Sound on",
+  "Dunkel": "Dark",
+  "Hell": "Light",
+  "Grundriss öffnen": "Open floor plan",
+  "Isometrie öffnen": "Open isometric",
+  "Cyberangriffe aus": "Cyberattacks off",
+  "Wartungsausfälle aus": "Maintenance outages off",
+  "Überraschungen": "Surprises",
+  "Bewegung reduzieren": "Reduce motion",
+  "Bildrate mit F7 anzeigen · Technikerziele mit F8": "Show frame rate with F7 · Technician targets with F8",
+  "Die empfohlenen Bauplätze sind türkis markiert.": "Recommended build spots are marked in turquoise.",
+  "Schritt mit Bauhilfe ausführen": "Do step with build help",
+  "Neues Spiel & Tutorial": "New game & tutorial",
+  "Erste Einnahmen": "First income",
+  "Nimm eine Anfrage an. Klicke den Kundennamen für Details an. Vermietete Racks verdienen jeden Monat Geld. Nutze freie Racks vorübergehend für einen Lastpfad.": "Accept a request. Click the customer name for details. Rented racks earn money every month. Use free racks temporarily for a load path.",
+  "Standort ausbauen": "Expand your site",
+  "Setze Geräte auf Doppelboden. Verbinde den Trafo mit der Kühlung und den Racks über Stromtrassen. Verlege Klimaplatten von der Kühlung zu den Racks. Für XC brauchst du einen Meet-Me-Room mit Strom.": "Place equipment on raised floor. Connect the transformer to cooling and racks with power lines. Lay cooling plates from cooling to the racks. For XC you need a Meet-Me-Room with power.",
+  "Mit Ziehen baust du mehrere Geräte. Ohne Werkzeug bewegst du die Karte. Scrolle zum Zoomen. Tippe auf Gebäude für Details oder öffne das Aktionsmenü mit Rechtsklick. Auf Touchscreens verschiebst und zoomst du mit zwei Fingern.": "Drag to build multiple devices. With no tool selected you move the map. Scroll to zoom. Tap buildings for details or open the action menu with right-click. On touchscreens, pan and zoom with two fingers.",
+  "Leertaste · Pause Esc · Abwählen 2 · Abriss WASD · Kamera P/C/N/F/U · Ebenen F6 · Ansicht M · Meldungen Strg+S/L · Speichern/Laden": "Space · Pause Esc · Deselect 2 · Demolish WASD · Camera P/C/N/F/U · Layers F6 · View M · Messages Ctrl+S/L · Save/Load",
+  "Spielerhandbuch ↗": "Player guide ↗",
+  "Einnahmen ·": "Income ·",
+  "· Kapital fehlt": "· Not enough capital",
+  "Doppelboden fehlt": "Raised floor missing",
+  "Feld belegt": "Tile occupied",
+  "Hier nicht möglich": "Not possible here",
+  "Frei": "Free",
+  "Strom ✓": "Power ✓",
+  "Kühlung ✓": "Cooling ✓",
+  "Fläche räumen?": "Clear area?",
+  "Markierte Fläche von {} × {} Feldern abreißen?": "Demolish marked area of {} × {} tiles?",
+  "Räumen": "Clear",
+  "Isometrische Ansicht. Ziehen zum Verschieben, Mausrad zum Zoomen.": "Isometric view. Drag to pan, mouse wheel to zoom.",
+  "Kartensteuerung": "Map controls",
+  "Bitte aktiviere JavaScript, um Datacenter Manager zu spielen.": "Please enable JavaScript to play Datacenter Manager.",
+  "🔍 Info anzeigen": "🔍 Show info",
+  "🔨 Abriss (Objekt)": "🔨 Demolish (object)",
+  "🔳 Abriss Raster (ziehen)": "🔳 Demolish grid (drag)",
+  "🔥 Feuer": "🔥 Fire",
+  "🔥🔥 Großfeuer": "🔥🔥 Large fire",
+  "🔥🔥🔥 MEGA FEUER": "🔥🔥🔥 MEGA FIRE",
+  "⚠ Ausfall": "⚠ Outage",
+  "✅ Sofort reparieren": "✅ Repair instantly",
+  "🧭 Blocker-Hinweis an/aus": "🧭 Blocker hint on/off",
+  "⚡ Stromausfall": "⚡ Power outage",
+  "🧪 Versorgungstest": "🧪 Supply test",
+  "💻 Cyberangriff": "💻 Cyberattack",
+  "— Angebote —": "— Offers —",
+  "📩 Anfrage: Rack": "📩 Request: Rack",
+  "📩 Anfrage: Cage": "📩 Request: Cage",
+  "📩 Anfrage: AI/HPC Cage": "📩 Request: AI/HPC Cage",
+  "📩 Anfrage: Hyperscaler Cage": "📩 Request: Hyperscaler Cage",
+  "📩 Anfrage: XC (gemischt)": "📩 Request: XC (mixed)",
+  "📩 Anfrage: 2 Brandabschnitte": "📩 Request: 2 fire zones",
+  "🎲 Zufalls-Event": "🎲 Random event",
+  "🧪 100 Event-Checks simulieren": "🧪 Simulate 100 event checks",
+  "⏩ Nächster Monat": "⏩ Next month",
+  "unbekannt": "unknown",
+  "Willkommen": "Welcome",
+  "Wähle deine Sprache und gib deinem Rechenzentrum einen Namen.": "Pick your language and name your data center company.",
+  "Sprache": "Language",
+  "Firmenname": "Company name",
+  "Name deiner Datacenter-Firma": "Name of your data center company",
+  "Los geht's": "Let's go",
+  "Das Spielerhandbuch ist nur auf Deutsch verfügbar.": "The player guide is only available in German.",
+  "{} auf {}": "{} to {}",
+  "AKTIV": "ACTIVE",
+  "AUSGEFALLEN": "FAILED",
+  "BEREIT": "READY",
+  "FEHLT": "MISSING",
+  "FEUER": "FIRE",
+  "HACKT": "HACKING",
+  "KALTGANG": "COLD AISLE",
+  "STROM": "POWER",
+  "NEA": "GEN",
+  "USV": "UPS",
+});
+i18n.observe();
+i18n.apply();
+
+;
 'use strict';
 
 // ═══════════════════════════════════════════════════════
@@ -3873,7 +5270,7 @@ function xcMassCandidatesForPlan(plan) {
   return [...ids].map((id) => g.buildings.find((b) => b.id === id)).filter(isXCMassEligible);
 }
 function fm(v) {
-  return (v < 0 ? '-' : '') + '$' + Math.abs(Math.round(v)).toLocaleString('de-DE');
+  return (v < 0 ? '-' : '') + '$' + Math.abs(Math.round(v)).toLocaleString(numLocale());
 }
 function notifyInsufficientFunds(required, context = '') {
   const need = Math.max(0, Math.round(required || 0));
@@ -4513,7 +5910,7 @@ function writeSaveMeta(meta) {
 function slotLabelDate(ts) {
   if (!ts) return 'leer';
   try {
-    return new Date(ts).toLocaleString('de-DE', {
+    return new Date(ts).toLocaleString(numLocale(), {
       day: '2-digit',
       month: '2-digit',
       year: '2-digit',
@@ -4629,13 +6026,13 @@ function getAutosaveInfo() {
   const m = readAutosaveMeta();
   if (m) {
     const dc = sanitizeDcName(m.dcName || 'DC-01');
-    const desc = `${dc} · Monat ${m.month ?? '?'}/${m.year ?? '?'} · ${(m.money ?? 0).toLocaleString('de-DE')} $ · Verträge ${m.contracts ?? '?'}`;
+    const desc = `${dc} · Monat ${m.month ?? '?'}/${m.year ?? '?'} · ${(m.money ?? 0).toLocaleString(numLocale())} $ · Verträge ${m.contracts ?? '?'}`;
     return { has: true, date: slotLabelDate(m.ts), desc };
   }
   try {
     const d = JSON.parse(raw);
     const dc = sanitizeDcName(d.dcName || 'DC-01');
-    const desc = `${dc} · Monat ${d.month ?? '?'}/${d.year ?? '?'} · ${(d.money ?? 0).toLocaleString('de-DE')} $ · Verträge ${(d.contracts || []).length}`;
+    const desc = `${dc} · Monat ${d.month ?? '?'}/${d.year ?? '?'} · ${(d.money ?? 0).toLocaleString(numLocale())} $ · Verträge ${(d.contracts || []).length}`;
     return { has: true, date: 'gespeichert', desc };
   } catch (_) {
     return { has: true, date: 'gespeichert', desc: '(unbekanntes Format)' };
@@ -4647,13 +6044,13 @@ function getAutosavePrevInfo() {
   const m = readAutosavePrevMeta();
   if (m) {
     const dc = sanitizeDcName(m.dcName || 'DC-01');
-    const desc = `${dc} · Monat ${m.month ?? '?'}/${m.year ?? '?'} · ${(m.money ?? 0).toLocaleString('de-DE')} $ · Verträge ${m.contracts ?? '?'}`;
+    const desc = `${dc} · Monat ${m.month ?? '?'}/${m.year ?? '?'} · ${(m.money ?? 0).toLocaleString(numLocale())} $ · Verträge ${m.contracts ?? '?'}`;
     return { has: true, date: slotLabelDate(m.ts), desc };
   }
   try {
     const d = JSON.parse(raw);
     const dc = sanitizeDcName(d.dcName || 'DC-01');
-    const desc = `${dc} · Monat ${d.month ?? '?'}/${d.year ?? '?'} · ${(d.money ?? 0).toLocaleString('de-DE')} $ · Verträge ${(d.contracts || []).length}`;
+    const desc = `${dc} · Monat ${d.month ?? '?'}/${d.year ?? '?'} · ${(d.money ?? 0).toLocaleString(numLocale())} $ · Verträge ${(d.contracts || []).length}`;
     return { has: true, date: 'gespeichert', desc };
   } catch (_) {
     return { has: true, date: 'gespeichert', desc: '(unbekanntes Format)' };
@@ -4669,14 +6066,14 @@ function getSaveSlotInfo(slot) {
   }
   if (m) {
     const dc = sanitizeDcName(m.dcName || 'DC-01');
-    const desc = `${dc} · Monat ${m.month ?? '?'}/${m.year ?? '?'} · ${(m.money ?? 0).toLocaleString('de-DE')} $ · Verträge ${m.contracts ?? '?'}`;
+    const desc = `${dc} · Monat ${m.month ?? '?'}/${m.year ?? '?'} · ${(m.money ?? 0).toLocaleString(numLocale())} $ · Verträge ${m.contracts ?? '?'}`;
     return { slot: s, has: true, date: slotLabelDate(m.ts), desc };
   }
   // Fallback, wenn Meta fehlt
   try {
     const d = JSON.parse(raw);
     const dc = sanitizeDcName(d.dcName || 'DC-01');
-    const desc = `${dc} · Monat ${d.month ?? '?'}/${d.year ?? '?'} · ${(d.money ?? 0).toLocaleString('de-DE')} $ · Verträge ${(d.contracts || []).length}`;
+    const desc = `${dc} · Monat ${d.month ?? '?'}/${d.year ?? '?'} · ${(d.money ?? 0).toLocaleString(numLocale())} $ · Verträge ${(d.contracts || []).length}`;
     return { slot: s, has: true, date: 'gespeichert', desc };
   } catch (_) {
     return { slot: s, has: true, date: 'gespeichert', desc: '(unbekanntes Format)' };
@@ -15683,6 +17080,7 @@ function renameDcFromInput() {
   const oldName = sanitizeDcName(g.dcName);
   const nextName = sanitizeDcName(inp.value);
   g.dcName = nextName;
+  setCompany(nextName);
   updateUI();
   closeModal();
   if (nextName !== oldName) {
@@ -15801,7 +17199,7 @@ function repayBankLoan(count = 1) {
   }
   g.money -= need;
   g.bankLoans = loans - n;
-  notify(`🏦 ${n} Kredit${n > 1 ? 'e' : ''} getilgt · −${fm(need)}`, 'good');
+  notify(`🏦 ${n} Kredit${pl(n > 1, 'e')} getilgt · −${fm(need)}`, 'good');
   updateUI();
   showBank();
 }
@@ -16052,7 +17450,7 @@ function notify(msg, type = '', opts = {}) {
     const entry = {
       msg: msgStr,
       type: type || '',
-      date: `${fDate()} · ${new Date().toLocaleTimeString('de-DE', { hour: '2-digit', minute: '2-digit' })}`,
+      date: `${fDate()} · ${new Date().toLocaleTimeString(numLocale(), { hour: '2-digit', minute: '2-digit' })}`,
     };
     if (opts.jump && Number.isFinite(opts.jump.x) && Number.isFinite(opts.jump.y)) {
       entry.jump = { x: opts.jump.x | 0, y: opts.jump.y | 0 };
@@ -16229,6 +17627,7 @@ function init() {
   studio.ready = true;
   resetView();
   updateUI();
+  if (!welcomed()) showWelcome();
   setTimeout(() => {
     setInterval(() => {
       if (stopped()) return;
@@ -16372,7 +17771,7 @@ function startCampus(mode) {
   g.campus = blankCampus(mode.site, mode.layout);
   g.difficulty = mode.difficulty;
   g.money = START_BUDGET[g.difficulty];
-  g.dcName = siteInfo().name;
+  g.dcName = storedCompany() || siteInfo().name;
   g.lastTick = performance.now();
   g.lastOfferSpawnAt = Date.now();
   ensureStarterEntrance();
@@ -16787,7 +18186,7 @@ function settleCampusMonth() {
         g.money += a.reward;
         sfxContract();
         notify(
-          `${a.name} fertig · +${fm(a.reward)} und ${a.hard ? 2 : 1} Forschungspunkt${a.hard ? 'e' : ''}`,
+          `${a.name} fertig · +${fm(a.reward)} und ${a.hard ? 2 : 1} Forschungspunkt${pl(a.hard, 'e')}`,
           'good',
         );
         if (c.done % 3 === 0) {
@@ -18453,7 +19852,7 @@ function syncHUD() {
       : isGridOutageActive()
         ? 'Netzausfall'
         : broken.length
-          ? broken.length + ' Störung' + (broken.length > 1 ? 'en' : '')
+          ? broken.length + ' Störung' + pl(broken.length > 1, 'en')
           : c.arrears
             ? 'Insolvenzrisiko'
             : g.heatWaveMonths
@@ -18695,7 +20094,7 @@ function openJobs() {
           job,
           i,
         ) => `<div class="block"><h3>${job.name}</h3><p>${job.count} Racks · ${job.months} Mo.<br>${job.count * (job.kw - (acquired(3) ? 2 : 0))} kW · ${+(job.count * job.tons).toFixed(1)} T</p>
-    <strong class="good">ab ${fm(job.base * (acquired(5) ? 1.25 : 1))}</strong><p>+${i + 1} Forschungspunkt${i ? 'e' : ''}</p>
+    <strong class="good">ab ${fm(job.base * (acquired(5) ? 1.25 : 1))}</strong><p>+${i + 1} Forschungspunkt${pl(i, 'e')}</p>
     <button class="primary" onclick="startPath(${i})">Pfad legen ${icon('go')}</button></div>`,
       )
       .join('')}</div>
@@ -18842,6 +20241,9 @@ function settings() {
     .join('')}
   <div class="pairs">${tag(prefs.muted ? 'mute' : 'sound', prefs.muted ? 'Ton aus' : 'Ton an', 'toggleMute();settings()')}${tag('layers', g.uiTheme === 'dark' ? 'Dunkel' : 'Hell', 'toggleTheme();settings()')}
   ${tag('settings', difficultyCfg().name, 'cycleDifficulty();settings()')}${tag('screen', studio.iso ? 'Grundriss öffnen' : 'Isometrie öffnen', 'toggleView25d();closeModal()')}</div>
+  <label class="row">Sprache<select translate="no" aria-label="Language" onchange="setLang(this.value);settings()">${Object.entries(LANGS)
+    .map(([k, n]) => `<option value="${k}" ${lang === k ? 'selected' : ''}>${n}</option>`)
+    .join('')}</select></label>
   <label class="row">Bewegung reduzieren<input type="checkbox" ${prefs.reduced ? 'checked' : ''} onchange="prefs.reduced=this.checked;storePrefs()"></label>
   ${
     isKidsDifficulty()
@@ -18859,6 +20261,34 @@ function settings() {
   }
   <p>Bildrate mit F7 anzeigen · Technikerziele mit F8</p>`,
   );
+}
+function showWelcome(name) {
+  const current = name ?? (storedCompany() || g.dcName);
+  panel(
+    'Willkommen',
+    `<p>Wähle deine Sprache und gib deinem Rechenzentrum einen Namen.</p>
+  <h3>Sprache</h3><div class="pairs" translate="no">${Object.entries(LANGS)
+    .map(
+      ([k, n]) =>
+        `<button class="${lang === k ? 'primary' : ''}" onclick="setLang('${k}');showWelcome($('welcome-name').value)">${n}</button>`,
+    )
+    .join('')}</div>
+  <h3>Firmenname</h3>
+  <input id="welcome-name" type="text" maxlength="28" value="${escHtml(current)}" placeholder="Name deiner Datacenter-Firma" aria-label="Firmenname"
+    onkeydown="if(event.key==='Enter')finishWelcome()"
+    style="width:100%;padding:8px 10px;box-sizing:border-box;font:inherit">
+  <button class="primary" onclick="finishWelcome()">Los geht's</button>`,
+  );
+  setTimeout(() => $('welcome-name')?.focus(), 20);
+}
+function finishWelcome() {
+  const raw = ($('welcome-name')?.value || '').trim();
+  const name = raw ? sanitizeDcName(raw) : g.dcName;
+  setLang(lang);
+  setCompany(raw ? name : '');
+  g.dcName = name;
+  closeModal();
+  updateUI();
 }
 function lesson() {
   const s = introCurrentStep();

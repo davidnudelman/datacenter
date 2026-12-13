@@ -316,7 +316,7 @@ function syncHUD() {
       : isGridOutageActive()
         ? 'Netzausfall'
         : broken.length
-          ? broken.length + ' Störung' + (broken.length > 1 ? 'en' : '')
+          ? broken.length + ' Störung' + pl(broken.length > 1, 'en')
           : c.arrears
             ? 'Insolvenzrisiko'
             : g.heatWaveMonths
@@ -558,7 +558,7 @@ function openJobs() {
           job,
           i,
         ) => `<div class="block"><h3>${job.name}</h3><p>${job.count} Racks · ${job.months} Mo.<br>${job.count * (job.kw - (acquired(3) ? 2 : 0))} kW · ${+(job.count * job.tons).toFixed(1)} T</p>
-    <strong class="good">ab ${fm(job.base * (acquired(5) ? 1.25 : 1))}</strong><p>+${i + 1} Forschungspunkt${i ? 'e' : ''}</p>
+    <strong class="good">ab ${fm(job.base * (acquired(5) ? 1.25 : 1))}</strong><p>+${i + 1} Forschungspunkt${pl(i, 'e')}</p>
     <button class="primary" onclick="startPath(${i})">Pfad legen ${icon('go')}</button></div>`,
       )
       .join('')}</div>
@@ -705,6 +705,9 @@ function settings() {
     .join('')}
   <div class="pairs">${tag(prefs.muted ? 'mute' : 'sound', prefs.muted ? 'Ton aus' : 'Ton an', 'toggleMute();settings()')}${tag('layers', g.uiTheme === 'dark' ? 'Dunkel' : 'Hell', 'toggleTheme();settings()')}
   ${tag('settings', difficultyCfg().name, 'cycleDifficulty();settings()')}${tag('screen', studio.iso ? 'Grundriss öffnen' : 'Isometrie öffnen', 'toggleView25d();closeModal()')}</div>
+  <label class="row">Sprache<select translate="no" aria-label="Language" onchange="setLang(this.value);settings()">${Object.entries(LANGS)
+    .map(([k, n]) => `<option value="${k}" ${lang === k ? 'selected' : ''}>${n}</option>`)
+    .join('')}</select></label>
   <label class="row">Bewegung reduzieren<input type="checkbox" ${prefs.reduced ? 'checked' : ''} onchange="prefs.reduced=this.checked;storePrefs()"></label>
   ${
     isKidsDifficulty()
@@ -722,6 +725,34 @@ function settings() {
   }
   <p>Bildrate mit F7 anzeigen · Technikerziele mit F8</p>`,
   );
+}
+function showWelcome(name) {
+  const current = name ?? (storedCompany() || g.dcName);
+  panel(
+    'Willkommen',
+    `<p>Wähle deine Sprache und gib deinem Rechenzentrum einen Namen.</p>
+  <h3>Sprache</h3><div class="pairs" translate="no">${Object.entries(LANGS)
+    .map(
+      ([k, n]) =>
+        `<button class="${lang === k ? 'primary' : ''}" onclick="setLang('${k}');showWelcome($('welcome-name').value)">${n}</button>`,
+    )
+    .join('')}</div>
+  <h3>Firmenname</h3>
+  <input id="welcome-name" type="text" maxlength="28" value="${escHtml(current)}" placeholder="Name deiner Datacenter-Firma" aria-label="Firmenname"
+    onkeydown="if(event.key==='Enter')finishWelcome()"
+    style="width:100%;padding:8px 10px;box-sizing:border-box;font:inherit">
+  <button class="primary" onclick="finishWelcome()">Los geht's</button>`,
+  );
+  setTimeout(() => $('welcome-name')?.focus(), 20);
+}
+function finishWelcome() {
+  const raw = ($('welcome-name')?.value || '').trim();
+  const name = raw ? sanitizeDcName(raw) : g.dcName;
+  setLang(lang);
+  setCompany(raw ? name : '');
+  g.dcName = name;
+  closeModal();
+  updateUI();
 }
 function lesson() {
   const s = introCurrentStep();

@@ -15,6 +15,12 @@ const { chromium } = require('playwright'),
   p.on('console', (e) => {
     if (e.type() === 'error') console.log(e.text().slice(0, 200));
   });
+  // Skip the first-launch prompt. Selectors below use the German UI text.
+  await p.addInitScript(() => {
+    if (localStorage.getItem('campusWelcomed')) return;
+    localStorage.setItem('campusWelcomed', '1');
+    localStorage.setItem('campusLang', 'de');
+  });
   await p.goto(url.pathToFileURL(path.resolve(__dirname, '../index.html')).href);
   await p.waitForTimeout(360);
   const test = async (s, msg) => {
@@ -88,9 +94,15 @@ const { chromium } = require('playwright'),
   await p.locator('#menu-button').tap();
   await p.locator('#modal-body button:has-text("Neues Spiel")').tap();
   assert.equal(await p.locator('#start-type').inputValue(), 'blank');
+  const reloaded = p.waitForEvent('load');
   await p.locator('#modal-body button.primary').tap();
-  await p.waitForTimeout(650);
+  await reloaded;
+  await p.waitForFunction('studio.ready');
   await test('g.buildings.length===0&&!!getRawSaveForSlot(2)', 'restart retains saves');
+  await ev("setLang('en');showTopMenu()");
+  await test("$('modal-body').innerText.includes('New game')&&$('modal-title').textContent==='Datacenter Manager'", 'english menu');
+  await ev("setLang('de');showTopMenu()");
+  await test("$('modal-body').innerText.includes('Neues Spiel')", 'german menu restored');
   console.log('ERRORS', errors);
   await browser.close();
   process.exitCode = errors.length ? 1 : 0;

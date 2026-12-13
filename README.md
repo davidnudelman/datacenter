@@ -11,6 +11,7 @@ Baue und betreibe ein Rechenzentrum. Verbinde Server mit Strom und Kühlung, ver
 - Lastpfade für freie Racks, Folgeaufträge und sechs Forschungsprojekte
 - Ausgestatteter Start, leeres Grundstück und geführtes Tutorial
 - Acht lokale Spielstände, zwei automatische Monatsstände und JSON-Transfer
+- Deutsch und Englisch, umschaltbar unter Optionen · English and German, switchable in Options
 
 ## Lokal spielen
 
@@ -18,7 +19,7 @@ Baue und betreibe ein Rechenzentrum. Verbinde Server mit Strom und Kühlung, ver
 
 ## Entwicklung
 
-`index.html` lädt die Dateien im Ordner `src/` in fester Reihenfolge. `simulation.js` enthält das Netzmodell, Verträge, Störungen und die klassische Draufsicht. `campus.js` verwaltet den Standort, Lastpfade und Forschung. `art.js` und `view.js` zeichnen den Campus. `interface.js`, `input.js`, `audio.js` und `style.css` bilden die Bedienoberfläche.
+`index.html` lädt die Dateien im Ordner `src/` in fester Reihenfolge. `simulation.js` enthält das Netzmodell, Verträge, Störungen und die klassische Draufsicht. `campus.js` verwaltet den Standort, Lastpfade und Forschung. `art.js` und `view.js` zeichnen den Campus. `interface.js`, `input.js`, `audio.js` und `style.css` bilden die Bedienoberfläche. `i18n.js` übersetzt die Anzeige beim Rendern, `i18n-en.js` enthält das englische Wörterbuch (deutscher Text als Schlüssel, `{}` für Laufzeitwerte).
 
 Für das Spiel sind keine Installation und kein Server nötig. Für die Entwicklung mit Node.js stehen folgende Befehle bereit.
 

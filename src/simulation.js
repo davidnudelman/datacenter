@@ -1897,7 +1897,7 @@ function xcMassCandidatesForPlan(plan) {
   return [...ids].map((id) => g.buildings.find((b) => b.id === id)).filter(isXCMassEligible);
 }
 function fm(v) {
-  return (v < 0 ? '-' : '') + '$' + Math.abs(Math.round(v)).toLocaleString('de-DE');
+  return (v < 0 ? '-' : '') + '$' + Math.abs(Math.round(v)).toLocaleString(numLocale());
 }
 function notifyInsufficientFunds(required, context = '') {
   const need = Math.max(0, Math.round(required || 0));
@@ -2537,7 +2537,7 @@ function writeSaveMeta(meta) {
 function slotLabelDate(ts) {
   if (!ts) return 'leer';
   try {
-    return new Date(ts).toLocaleString('de-DE', {
+    return new Date(ts).toLocaleString(numLocale(), {
       day: '2-digit',
       month: '2-digit',
       year: '2-digit',
@@ -2653,13 +2653,13 @@ function getAutosaveInfo() {
   const m = readAutosaveMeta();
   if (m) {
     const dc = sanitizeDcName(m.dcName || 'DC-01');
-    const desc = `${dc} · Monat ${m.month ?? '?'}/${m.year ?? '?'} · ${(m.money ?? 0).toLocaleString('de-DE')} $ · Verträge ${m.contracts ?? '?'}`;
+    const desc = `${dc} · Monat ${m.month ?? '?'}/${m.year ?? '?'} · ${(m.money ?? 0).toLocaleString(numLocale())} $ · Verträge ${m.contracts ?? '?'}`;
     return { has: true, date: slotLabelDate(m.ts), desc };
   }
   try {
     const d = JSON.parse(raw);
     const dc = sanitizeDcName(d.dcName || 'DC-01');
-    const desc = `${dc} · Monat ${d.month ?? '?'}/${d.year ?? '?'} · ${(d.money ?? 0).toLocaleString('de-DE')} $ · Verträge ${(d.contracts || []).length}`;
+    const desc = `${dc} · Monat ${d.month ?? '?'}/${d.year ?? '?'} · ${(d.money ?? 0).toLocaleString(numLocale())} $ · Verträge ${(d.contracts || []).length}`;
     return { has: true, date: 'gespeichert', desc };
   } catch (_) {
     return { has: true, date: 'gespeichert', desc: '(unbekanntes Format)' };
@@ -2671,13 +2671,13 @@ function getAutosavePrevInfo() {
   const m = readAutosavePrevMeta();
   if (m) {
     const dc = sanitizeDcName(m.dcName || 'DC-01');
-    const desc = `${dc} · Monat ${m.month ?? '?'}/${m.year ?? '?'} · ${(m.money ?? 0).toLocaleString('de-DE')} $ · Verträge ${m.contracts ?? '?'}`;
+    const desc = `${dc} · Monat ${m.month ?? '?'}/${m.year ?? '?'} · ${(m.money ?? 0).toLocaleString(numLocale())} $ · Verträge ${m.contracts ?? '?'}`;
     return { has: true, date: slotLabelDate(m.ts), desc };
   }
   try {
     const d = JSON.parse(raw);
     const dc = sanitizeDcName(d.dcName || 'DC-01');
-    const desc = `${dc} · Monat ${d.month ?? '?'}/${d.year ?? '?'} · ${(d.money ?? 0).toLocaleString('de-DE')} $ · Verträge ${(d.contracts || []).length}`;
+    const desc = `${dc} · Monat ${d.month ?? '?'}/${d.year ?? '?'} · ${(d.money ?? 0).toLocaleString(numLocale())} $ · Verträge ${(d.contracts || []).length}`;
     return { has: true, date: 'gespeichert', desc };
   } catch (_) {
     return { has: true, date: 'gespeichert', desc: '(unbekanntes Format)' };
@@ -2693,14 +2693,14 @@ function getSaveSlotInfo(slot) {
   }
   if (m) {
     const dc = sanitizeDcName(m.dcName || 'DC-01');
-    const desc = `${dc} · Monat ${m.month ?? '?'}/${m.year ?? '?'} · ${(m.money ?? 0).toLocaleString('de-DE')} $ · Verträge ${m.contracts ?? '?'}`;
+    const desc = `${dc} · Monat ${m.month ?? '?'}/${m.year ?? '?'} · ${(m.money ?? 0).toLocaleString(numLocale())} $ · Verträge ${m.contracts ?? '?'}`;
     return { slot: s, has: true, date: slotLabelDate(m.ts), desc };
   }
   // Fallback, wenn Meta fehlt
   try {
     const d = JSON.parse(raw);
     const dc = sanitizeDcName(d.dcName || 'DC-01');
-    const desc = `${dc} · Monat ${d.month ?? '?'}/${d.year ?? '?'} · ${(d.money ?? 0).toLocaleString('de-DE')} $ · Verträge ${(d.contracts || []).length}`;
+    const desc = `${dc} · Monat ${d.month ?? '?'}/${d.year ?? '?'} · ${(d.money ?? 0).toLocaleString(numLocale())} $ · Verträge ${(d.contracts || []).length}`;
     return { slot: s, has: true, date: 'gespeichert', desc };
   } catch (_) {
     return { slot: s, has: true, date: 'gespeichert', desc: '(unbekanntes Format)' };
@@ -13707,6 +13707,7 @@ function renameDcFromInput() {
   const oldName = sanitizeDcName(g.dcName);
   const nextName = sanitizeDcName(inp.value);
   g.dcName = nextName;
+  setCompany(nextName);
   updateUI();
   closeModal();
   if (nextName !== oldName) {
@@ -13825,7 +13826,7 @@ function repayBankLoan(count = 1) {
   }
   g.money -= need;
   g.bankLoans = loans - n;
-  notify(`🏦 ${n} Kredit${n > 1 ? 'e' : ''} getilgt · −${fm(need)}`, 'good');
+  notify(`🏦 ${n} Kredit${pl(n > 1, 'e')} getilgt · −${fm(need)}`, 'good');
   updateUI();
   showBank();
 }
@@ -14076,7 +14077,7 @@ function notify(msg, type = '', opts = {}) {
     const entry = {
       msg: msgStr,
       type: type || '',
-      date: `${fDate()} · ${new Date().toLocaleTimeString('de-DE', { hour: '2-digit', minute: '2-digit' })}`,
+      date: `${fDate()} · ${new Date().toLocaleTimeString(numLocale(), { hour: '2-digit', minute: '2-digit' })}`,
     };
     if (opts.jump && Number.isFinite(opts.jump.x) && Number.isFinite(opts.jump.y)) {
       entry.jump = { x: opts.jump.x | 0, y: opts.jump.y | 0 };
@@ -14253,6 +14254,7 @@ function init() {
   studio.ready = true;
   resetView();
   updateUI();
+  if (!welcomed()) showWelcome();
   setTimeout(() => {
     setInterval(() => {
       if (stopped()) return;
