@@ -1,0 +1,48 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Player guide · Datacenter Manager</title>
+<link rel="icon" href="icon.svg">
+<style>
+@font-face{font-family:Manrope;src:url(fonts/manrope.woff2)}*{box-sizing:border-box}
+body{background:#0e1929;color:#c0cee1;font:550 16px/1.68 Manrope,system-ui,sans-serif;margin:0 auto;padding:32px 20px;max-width:880px}
+a{color:#5cebc2;text-underline-offset:4px}nav{display:flex;align-items:center;gap:14px;color:#61e5c1;font-weight:800}h1,h2,strong{color:#edf5ff}h1{font-size:clamp(34px,6vw,49px);letter-spacing:-.04em;margin:28px 0 0;line-height:1.16}h2{font-size:22px;border-top:1px solid #35485b;padding-top:22px;margin-top:30px}
+li{padding:4px 0}article{display:grid;grid-template-columns:repeat(auto-fit,minmax(210px,1fr));gap:10px}section{border:1px solid #324a63;border-radius:12px;padding:16px;background:#192a40}section b{display:block;color:#62e6c8}td{padding:8px 8px 8px 0;border-bottom:1px solid #263953}td:first-child{width:37%;font-weight:800;color:#fff}table{width:100%;border-collapse:collapse}
+</style></head>
+<body><nav><img src="icon.svg" width="31" height="35" alt="">DATACENTER MANAGER</nav>
+<h1>Your first site</h1>
+<p>At Alpenpark you start with 21 racks and one existing customer. Your first contract, your first build or the play button starts the clock. To build from scratch, open the game menu, choose “New game”, then “Empty lot” or the guided tutorial.</p>
+<article>
+<section><b>01 · Rent out</b>Accept Nimbus Cloud. The income shows up in the forecast right away. The money arrives at the end of the month.</section>
+<section><b>02 · Load path</b>Pick the weather model. Click three free racks, ideally next to each other. “Suggestion” finds a path for you. Start the job.</section>
+<section><b>03 · Research</b>Once the job is done, spend your first point. Fiber optics allows longer hops, Smart Grid cuts your power costs.</section>
+</article>
+<h2>Power, cooling and customer access</h2>
+<ol>
+<li>Pick raised floor and drag out an area. Repainting an existing tile is free. The edge tiles are inside your lot.</li>
+<li>Place a transformer and a CRAC cooling unit. Connect them with a power line. You can also run lines under equipment. A transformer delivers 200 kW. A small CRAC draws 8 kW and delivers 15 T of cooling.</li>
+<li>Supply the racks with power lines and cooling plates. Connections can run on through neighboring IT equipment. “Floor plan” makes dense builds easier. In the isometric view, the floor under the pointer counts.</li>
+<li>Cross-connect (XC) needs a powered Meet-Me-Room in range. Activate the port on the device, or mark several racks with “XC ports” under “Build &amp; IT”.</li>
+<li>For each new request, check quantity, term and load. A private cage can need very different amounts of power depending on the customer. Strict customers react more strongly to outages. Click the customer name to open the details.</li>
+</ol>
+<h2>Planning load paths</h2>
+<p>A connected compute job uses free, supplied racks. Each link can span at most three steps along the floor axes, five with fiber optics. Each direct neighbor adds 8 %. Click a selected rack again to undo the path from that point.</p>
+<p>Short jobs occupy the racks for one month and earn one research point. Jobs of three months or more with more load earn two points. Operating costs are charged monthly. The job pays its bonus only when it finishes. If supply fails at month end, one reserve month is used up. Once the reserve is gone, the next interruption ends the job. Every third successful load path also brings a rental offer.</p>
+<h2>Handling incidents</h2>
+<p>Build a Network Operations Center (NOC). It provides three field technicians and one administrator. Select a device to order maintenance or a repair. Fire suppression handles a fire, the fire brigade handles larger blazes. Inert gas needs a fire zone. A UPS bridges the startup time of the backup generator. Keep an eye on the generator’s fuel tank too.</p>
+<p>The status indicator opens the current incident. A cyber upgrade for the NOC lets you send a team to the affected network node. Messages with coordinates jump straight to the spot. The simulation pauses while a menu is open or the tab is hidden.</p>
+<h2>Mastering sites</h2>
+<article><section><b>Alpenpark</b>3 load paths and $18,000 monthly profit. Normal power and cooling costs.</section><section><b>Nordhafen</b>4 load paths and $28,000 monthly profit. Cooling costs 40 % less, power 15 % more.</section><section><b>Sonnenfels</b>6 load paths and $45,000 monthly profit. Power costs 25 % less, cooling twice as much.</section></article>
+<p>Also keep backup power and UPS ready. For three months in a row, reliably supply every rented device with power, cooling, backup reserve, fire protection and NOC coverage. After winning you can keep playing. In standard mode, three month-end closings in a row with a negative balance end the game. The bank can help you out short term.</p>
+<h2>Controls</h2>
+<table><tr><td>Drag</td><td>Without a tool, pan. With a tool, build. Shift + drag pans in build mode too.</td></tr>
+<tr><td>Mouse wheel or two fingers</td><td>Zoom. Two fingers also move the map.</td></tr>
+<tr><td>Space</td><td>Pause or resume. A month takes 30 seconds at normal speed, 3 seconds in turbo.</td></tr>
+<tr><td>Esc · 2</td><td>Drop tool · Select demolish</td></tr>
+<tr><td>WASD · Home · F6</td><td>Move · Center · Switch view</td></tr>
+<tr><td>P · C · N · F · U</td><td>Power · Cooling · NOC · Fire protection · UPS</td></tr>
+<tr><td>M · Ctrl+S · Ctrl+L</td><td>Messages · Save to active slot · Load</td></tr></table>
+<h2>Taking your saves with you</h2>
+<p>Your browser saves locally. On startup the game first tries the latest automatic monthly save, then the one before it, then the manual slots. Open “Saves” for eight manual slots, export and import. You can import a JSON file or a state dump from the original game. Before switching device, browser or web address, export your save.</p>
+<p><a href="Handbuch-Klassik.html">Original reference (German)</a> · The older edition describes the original interface and rules. For the Campus Edition, this page is the one that applies.</p>
+<p><a href="SPIELERHANDBUCH.html">Deutsche Fassung</a></p>
+</body></html>

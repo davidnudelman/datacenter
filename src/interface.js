@@ -795,7 +795,7 @@ function help() {
   <h3>Standort ausbauen</h3><p>Setze Geräte auf Doppelboden. Verbinde den Trafo mit der Kühlung und den Racks über Stromtrassen. Verlege Klimaplatten von der Kühlung zu den Racks. Für XC brauchst du einen Meet-Me-Room mit Strom.</p>
   <p>Mit Ziehen baust du mehrere Geräte. Ohne Werkzeug bewegst du die Karte. Scrolle zum Zoomen. Tippe auf Gebäude für Details oder öffne das Aktionsmenü mit Rechtsklick. Auf Touchscreens verschiebst und zoomst du mit zwei Fingern.</p>
   <p>Leertaste · Pause &nbsp; Esc · Abwählen &nbsp; 2 · Abriss &nbsp; WASD · Kamera &nbsp; P/C/N/F/U · Ebenen &nbsp; F6 · Ansicht &nbsp; M · Meldungen &nbsp; Strg+S/L · Speichern/Laden</p>
-  <div class="pairs">${tag('play', 'Neues Spiel & Tutorial', 'newGameConfirm()')}<a target="_blank" rel="noopener" href="SPIELERHANDBUCH.html">Spielerhandbuch ↗</a></div>`,
+  <div class="pairs">${tag('play', 'Neues Spiel & Tutorial', 'newGameConfirm()')}<a target="_blank" rel="noopener" href="${lang === 'en' ? 'PLAYERGUIDE.html' : 'SPIELERHANDBUCH.html'}">Spielerhandbuch ↗</a></div>`,
   );
 }
 

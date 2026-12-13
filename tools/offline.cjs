@@ -8,16 +8,17 @@ const fonts = (html) =>
     asset('fonts/' + font + '.woff2', 'font/woff2'),
   );
 const logos = (html) => html.replaceAll('icon.svg', () => asset('icon.svg', 'image/svg+xml'));
-const book = logos(fonts(read('SPIELERHANDBUCH.html'))).replace(
-  'href="Handbuch-Klassik.html"',
-  'href="https://niklasxi.github.io/datacenter/Handbuch-Klassik.html"',
-);
-const embedded = `function openBook(){const url=URL.createObjectURL(new Blob([${JSON.stringify(book)}],{type:"text/html;charset=utf-8"}));window.open(url,"_blank","noopener");setTimeout(()=>URL.revokeObjectURL(url),60000)}`;
+const book = (f) =>
+  logos(fonts(read(f)))
+    .replace('href="Handbuch-Klassik.html"', 'href="https://niklasxi.github.io/datacenter/Handbuch-Klassik.html"')
+    .replace(/<p><a href="(PLAYERGUIDE|SPIELERHANDBUCH)\.html">[^<]*<\/a><\/p>\n?/, '');
+const books = { de: book('SPIELERHANDBUCH.html'), en: book('PLAYERGUIDE.html') };
+const embedded = `function openBook(){const books=${JSON.stringify(books)};const url=URL.createObjectURL(new Blob([books[lang]||books.de],{type:"text/html;charset=utf-8"}));window.open(url,"_blank","noopener");setTimeout(()=>URL.revokeObjectURL(url),60000)}`;
 const doc = read('index.html');
 const data = Array.from(doc.matchAll(/<script src="([^"]+)"><\/script>/g), (m) => read(m[1]))
   .join('\n;\n')
   .replace(
-    '<a target="_blank" rel="noopener" href="SPIELERHANDBUCH.html">Spielerhandbuch ↗</a>',
+    '<a target="_blank" rel="noopener" href="${lang === \'en\' ? \'PLAYERGUIDE.html\' : \'SPIELERHANDBUCH.html\'}">Spielerhandbuch ↗</a>',
     '<button onclick="openBook()">Spielerhandbuch ↗</button>',
   );
 const code = logos(data) + '\n' + embedded;
